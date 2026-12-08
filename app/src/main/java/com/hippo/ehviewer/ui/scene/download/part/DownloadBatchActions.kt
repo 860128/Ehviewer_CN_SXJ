@@ -67,6 +67,8 @@ class DownloadBatchActions(private val mHost: Host) {
 
         fun launchGalleryActivity(intent: Intent?)
 
+        fun showRandomPicker()
+
         val resources: Resources?
 
         fun getString(resId: Int): String?
@@ -187,11 +189,8 @@ class DownloadBatchActions(private val mHost: Host) {
                 }
 
                 5 -> {
-                    if (mHost.list == null || mHost.list!!.isEmpty()) {
-                        return
-                    }
                     mHost.onClickPrimaryFab(mHost.fabLayout, null)
-                    viewRandom()
+                    mHost.showRandomPicker()
                 }
 
                 6 -> setDragEnable(fab)

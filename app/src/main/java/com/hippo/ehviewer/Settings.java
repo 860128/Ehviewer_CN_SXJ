@@ -1580,4 +1580,19 @@ public class Settings {
     public static void putUpdateTime(long updateTime) {
         putLong(KEY_LAST_UPDATE_TIME,updateTime);
     }
+
+    private static final String KEY_DOWNLOAD_RANDOM_PICK_COUNT = "download_random_pick_count";
+    private static final int DEFAULT_DOWNLOAD_RANDOM_PICK_COUNT = 3;
+
+    public static int getDownloadRandomPickCount() {
+        int count = getInt(KEY_DOWNLOAD_RANDOM_PICK_COUNT, DEFAULT_DOWNLOAD_RANDOM_PICK_COUNT);
+        if (count == 1 || count == 3 || count == 9) {
+            return count;
+        }
+        return DEFAULT_DOWNLOAD_RANDOM_PICK_COUNT;
+    }
+
+    public static void putDownloadRandomPickCount(int value) {
+        putInt(KEY_DOWNLOAD_RANDOM_PICK_COUNT, value);
+    }
 }

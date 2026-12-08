@@ -1094,6 +1094,17 @@
     <string name="import_album_no_images">No supported images in the selected folder</string>
     <string name="import_album_already_imported">Album already imported</string>
     <string name="import_album_success">Imported %d images successfully</string>
+    <string name="download_random_pick">Random Pick</string>
+    <string name="download_random_pick_count_1">1</string>
+    <string name="download_random_pick_count_3">3</string>
+    <string name="download_random_pick_count_9">9</string>
+    <string name="download_random_pick_scope_current">Current list (%d)</string>
+    <string name="download_random_pick_scope_all">All downloaded (%d)</string>
+    <string name="download_random_pick_summary">Picked %1$d of %2$d downloaded · Tap to read, long-press for details</string>
+    <string name="download_random_pick_summary_limited">Only %1$d downloaded available (requested %2$d) · Tap to read, long-press for details</string>
+    <string name="download_random_pick_reroll">Shuffle again</string>
+    <string name="download_random_pick_close">Close</string>
+    <string name="download_random_pick_empty">No locally downloaded galleries found</string>
     <!-- TagSelectActivity -->
     <string name="tag_search_entrance">Tag Selector</string>
 </resources>

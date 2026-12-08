@@ -83,13 +83,18 @@ import com.hippo.ehviewer.ui.scene.download.part.DownloadBatchActions;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadChoiceListener;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadGuideHelper;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadPaginationController;
+import com.hippo.ehviewer.ui.scene.download.part.DownloadRandomPicker;
+import com.hippo.ehviewer.ui.scene.download.part.DownloadRandomPickerDialog;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadSearchController;
+import com.hippo.ehviewer.ui.scene.gallery.detail.GalleryDetailScene;
+import com.hippo.ehviewer.ui.scene.gallery.list.EnterGalleryDetailTransaction;
 import com.hippo.ehviewer.widget.MyEasyRecyclerView;
 import com.hippo.ehviewer.widget.SearchBar;
 import com.hippo.lib.yorozuya.AssertUtils;
 import com.hippo.lib.yorozuya.ObjectUtils;
 import com.hippo.lib.yorozuya.ViewUtils;
 import com.hippo.ripple.Ripple;
+import com.hippo.scene.Announcer;
 import com.hippo.util.DrawableManager;
 import com.hippo.view.ViewTransition;
 import com.hippo.widget.FabLayout;
@@ -119,7 +124,8 @@ public class DownloadsScene extends ToolbarScene
         DownloadAdapter.DownloadAdapterCallback,
         DownloadArchiveImporter.Host, DownloadAlbumImporter.Host, DownloadSearchController.Host,
         DownloadBatchActions.Host, DownloadPaginationController.Host,
-        DownloadGuideHelper.Host, DownloadChoiceListener.Host {
+        DownloadGuideHelper.Host, DownloadChoiceListener.Host,
+        DownloadRandomPickerDialog.Host {
 
     private static final String TAG = DownloadsScene.class.getSimpleName();
 
@@ -155,6 +161,7 @@ public class DownloadsScene extends ToolbarScene
     private final DownloadBatchActions mBatchActions = new DownloadBatchActions(this);
     private final DownloadPaginationController mPaginationController = new DownloadPaginationController(this);
     private final DownloadGuideHelper mGuideHelper = new DownloadGuideHelper(this);
+    private final DownloadRandomPickerDialog mRandomPickerDialog = new DownloadRandomPickerDialog(this);
 
     /*---------------
      View life cycle
@@ -575,6 +582,7 @@ public class DownloadsScene extends ToolbarScene
         super.onDestroyView();
 
         mGuideHelper.destroy();
+        mRandomPickerDialog.dismiss();
         if (null != mRecyclerView) {
             mRecyclerView.stopScroll();
             mRecyclerView = null;
@@ -615,6 +623,10 @@ public class DownloadsScene extends ToolbarScene
 
         int id = item.getItemId();
         switch (id) {
+            case R.id.action_random_pick: {
+                showRandomPicker();
+                return true;
+            }
             case R.id.action_start_all: {
                 Intent intent = new Intent(activity, DownloadService.class);
                 intent.setAction(DownloadService.ACTION_START_ALL);
@@ -782,44 +794,86 @@ public class DownloadsScene extends ToolbarScene
             }
 
             DownloadInfo downloadInfo = list.get(positionInList(position));
-            Intent intent = new Intent(activity, GalleryActivity.class);
-            // Check if this is an imported archive
-            if (downloadInfo.archiveUri != null && downloadInfo.archiveUri.startsWith("content://")) {
-                // This is an imported archive, ensure URI permission is available
-                Uri archiveUri = Uri.parse(downloadInfo.archiveUri);
-                try {
-                    // Test if we can access the URI
-                    try (InputStream testStream = getEHContext().getContentResolver().openInputStream(archiveUri)) {
-                        if (testStream == null) {
-                            Toast.makeText(getEHContext(), R.string.archive_not_accessible, Toast.LENGTH_SHORT).show();
-                            return true;
-                        }
-                    }
-                } catch (SecurityException e) {
-                    // Try to restore permission
-                    try {
-                        getEHContext().getContentResolver().takePersistableUriPermission(archiveUri,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    } catch (Exception ex) {
-                        Toast.makeText(getEHContext(), R.string.archive_permission_lost, Toast.LENGTH_LONG).show();
-                        Analytics.recordException(ex);
-                        return true;
-                    }
-                } catch (Exception e) {
-                    Toast.makeText(getEHContext(), R.string.archive_not_accessible, Toast.LENGTH_SHORT).show();
-                    return true;
-                }
-                intent.setAction(Intent.ACTION_VIEW);
-                intent.setData(archiveUri);
-            } else {
-                // This is a normal download, use ACTION_EH
-                intent.setAction(GalleryActivity.ACTION_EH);
-                intent.putExtra(GalleryActivity.KEY_GALLERY_INFO, downloadInfo);
-            }
-//            startActivity(intent);
-            galleryActivityLauncher.launch(intent);
+            openDownloadInfo(downloadInfo);
             return true;
         }
+    }
+
+    @Override
+    public void showRandomPicker() {
+        if (mRecyclerView != null && mRecyclerView.isInCustomChoice()) {
+            mRecyclerView.outOfCustomChoiceMode();
+        }
+        mRandomPickerDialog.show();
+    }
+
+    @Override
+    public void openDownloadInfo(@NonNull DownloadInfo downloadInfo) {
+        Activity activity = getActivity2();
+        Context context = getEHContext();
+        if (null == activity || null == context) {
+            return;
+        }
+        Intent intent = new Intent(activity, GalleryActivity.class);
+        // Check if this is an imported archive
+        if (downloadInfo.archiveUri != null && downloadInfo.archiveUri.startsWith("content://")) {
+            // This is an imported archive, ensure URI permission is available
+            Uri archiveUri = Uri.parse(downloadInfo.archiveUri);
+            try {
+                // Test if we can access the URI
+                try (InputStream testStream = context.getContentResolver().openInputStream(archiveUri)) {
+                    if (testStream == null) {
+                        Toast.makeText(context, R.string.archive_not_accessible, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                }
+            } catch (SecurityException e) {
+                // Try to restore permission
+                try {
+                    context.getContentResolver().takePersistableUriPermission(archiveUri,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (Exception ex) {
+                    Toast.makeText(context, R.string.archive_permission_lost, Toast.LENGTH_LONG).show();
+                    Analytics.recordException(ex);
+                    return;
+                }
+            } catch (Exception e) {
+                Toast.makeText(context, R.string.archive_not_accessible, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            intent.setAction(Intent.ACTION_VIEW);
+            intent.setData(archiveUri);
+        } else {
+            // This is a normal download, use ACTION_EH
+            intent.setAction(GalleryActivity.ACTION_EH);
+            intent.putExtra(GalleryActivity.KEY_GALLERY_INFO, downloadInfo);
+        }
+        galleryActivityLauncher.launch(intent);
+    }
+
+    @Override
+    public void openGalleryDetail(@NonNull DownloadInfo info, @Nullable View transitionThumb) {
+        Context context = getEHContext();
+        if (null == context) {
+            return;
+        }
+        if (DownloadRandomPicker.INSTANCE.isImportedArchive(info) || DownloadAlbumImporter.Companion.isLocalAlbum(info)) {
+            String message = getString(R.string.imported_archive_info_message) + "\n\n" + info.archiveUri;
+            new AlertDialog.Builder(context)
+                    .setTitle(R.string.imported_archive_info_title)
+                    .setMessage(message)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .show();
+            return;
+        }
+        Bundle args = new Bundle();
+        args.putString(GalleryDetailScene.KEY_ACTION, GalleryDetailScene.ACTION_DOWNLOAD_GALLERY_INFO);
+        args.putParcelable(GalleryDetailScene.KEY_GALLERY_INFO, info);
+        Announcer announcer = new Announcer(GalleryDetailScene.class).setArgs(args);
+        if (transitionThumb != null) {
+            announcer.setTranHelper(new EnterGalleryDetailTransaction(transitionThumb));
+        }
+        startScene(announcer);
     }
 
     @Override

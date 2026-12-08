@@ -1006,5 +1006,16 @@
     <string name="import_album_no_images">所选文件夹中没有支持的图片</string>
     <string name="import_album_already_imported">相册已导入</string>
     <string name="import_album_success">成功导入 %d 张图片</string>
+    <string name="download_random_pick">随机挑本子</string>
+    <string name="download_random_pick_count_1">1 本</string>
+    <string name="download_random_pick_count_3">3 本</string>
+    <string name="download_random_pick_count_9">9 本</string>
+    <string name="download_random_pick_scope_current">当前列表 (%d)</string>
+    <string name="download_random_pick_scope_all">全部已下载 (%d)</string>
+    <string name="download_random_pick_summary">已随机挑出 %1$d 本（共 %2$d 本已下载）· 点击阅读，长按详情</string>
+    <string name="download_random_pick_summary_limited">本地仅 %1$d 本已下载（目标 %2$d 本）· 点击阅读，长按详情</string>
+    <string name="download_random_pick_reroll">换一批</string>
+    <string name="download_random_pick_close">关闭</string>
+    <string name="download_random_pick_empty">本地暂无已下载的漫画</string>
 
 </resources>
