@@ -487,7 +487,7 @@
     <string name="download_stop_all">Stop all</string>
     <string name="download_reset_reading_progress">Reset reading progress</string>
     <string name="download_search_gallery">Search gallery</string>
-    <string name="download_search_hint">Input search key</string>
+    <string name="download_search_hint">Title, tag, Chinese, or syntax (e.g. f:stockings$)</string>
     <string name="reset_reading_progress_message">Reset the reading progress of all downloaded galleries?</string>
     <string name="reset_reading_progress_processing">Resetting reading progress...</string>
     <string name="reset_reading_progress_done">Reading progress reset</string>
@@ -1105,6 +1105,16 @@
     <string name="download_random_pick_reroll">Shuffle again</string>
     <string name="download_random_pick_close">Close</string>
     <string name="download_random_pick_empty">No locally downloaded galleries found</string>
+    <string name="download_search_all_labels">Search across all labels</string>
+    <string name="download_sync_tags">Backfill local tags</string>
+    <string name="download_sync_tags_short">Sync tags</string>
+    <string name="download_sync_tags_none_eligible">No E-Hentai downloaded galleries found</string>
+    <string name="download_sync_tags_all_present">All %d downloaded galleries already have local tags</string>
+    <string name="download_sync_tags_confirm_message">Found %1$d of %2$d downloaded galleries missing local tags. Fetch tag metadata via E-Hentai API now?\n\nOnly lightweight text metadata is fetched — images will not be re-downloaded.</string>
+    <string name="download_sync_tags_start">Start sync</string>
+    <string name="download_sync_tags_progress">Syncing tags: %1$d / %2$d</string>
+    <string name="download_sync_tags_done">Tag sync finished: %1$d synced, %2$d unavailable</string>
+    <string name="download_sync_tags_cancelled">Tag sync cancelled: %1$d synced out of %2$d checked</string>
     <!-- TagSelectActivity -->
     <string name="tag_search_entrance">Tag Selector</string>
 </resources>

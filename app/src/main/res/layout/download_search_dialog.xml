@@ -14,4 +14,14 @@
         android:layout_marginTop="@dimen/gallery_search_bar_margin_v"
         android:layout_marginRight="@dimen/gallery_search_bar_margin_h" />
 
+    <CheckBox
+        android:id="@+id/cb_search_all_labels"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginLeft="@dimen/gallery_search_bar_margin_h"
+        android:layout_marginTop="8dp"
+        android:layout_marginRight="@dimen/gallery_search_bar_margin_h"
+        android:checked="true"
+        android:text="@string/download_search_all_labels" />
+
 </LinearLayout>

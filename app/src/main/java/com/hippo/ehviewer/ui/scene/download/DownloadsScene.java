@@ -86,6 +86,7 @@ import com.hippo.ehviewer.ui.scene.download.part.DownloadPaginationController;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadRandomPicker;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadRandomPickerDialog;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadSearchController;
+import com.hippo.ehviewer.ui.scene.download.part.DownloadTagsSyncController;
 import com.hippo.ehviewer.ui.scene.gallery.detail.GalleryDetailScene;
 import com.hippo.ehviewer.ui.scene.gallery.list.EnterGalleryDetailTransaction;
 import com.hippo.ehviewer.widget.MyEasyRecyclerView;
@@ -125,7 +126,7 @@ public class DownloadsScene extends ToolbarScene
         DownloadArchiveImporter.Host, DownloadAlbumImporter.Host, DownloadSearchController.Host,
         DownloadBatchActions.Host, DownloadPaginationController.Host,
         DownloadGuideHelper.Host, DownloadChoiceListener.Host,
-        DownloadRandomPickerDialog.Host {
+        DownloadRandomPickerDialog.Host, DownloadTagsSyncController.Host {
 
     private static final String TAG = DownloadsScene.class.getSimpleName();
 
@@ -162,6 +163,7 @@ public class DownloadsScene extends ToolbarScene
     private final DownloadPaginationController mPaginationController = new DownloadPaginationController(this);
     private final DownloadGuideHelper mGuideHelper = new DownloadGuideHelper(this);
     private final DownloadRandomPickerDialog mRandomPickerDialog = new DownloadRandomPickerDialog(this);
+    private final DownloadTagsSyncController mTagsSyncController = new DownloadTagsSyncController(this);
 
     /*---------------
      View life cycle
@@ -583,6 +585,8 @@ public class DownloadsScene extends ToolbarScene
 
         mGuideHelper.destroy();
         mRandomPickerDialog.dismiss();
+        mSearchController.destroy();
+        mTagsSyncController.destroy();
         if (null != mRecyclerView) {
             mRecyclerView.stopScroll();
             mRecyclerView = null;
@@ -669,6 +673,10 @@ public class DownloadsScene extends ToolbarScene
                     return false;
                 }
                 mSearchController.gotoSearch(context, this, this);
+                return true;
+            }
+            case R.id.action_sync_download_tags: {
+                showSyncTagsDialog();
                 return true;
             }
             case R.id.all:
@@ -1217,18 +1225,30 @@ public class DownloadsScene extends ToolbarScene
     }
 
     @Override
+    public void showSyncTagsDialog() {
+        mTagsSyncController.show();
+    }
+
+    @Override
     public void onDownloadSearchSuccess(List<DownloadInfo> list) {
         // 检查 Fragment 是否已附加，如果未附加则忽略回调
         if (!isAdded()) {
             return;
         }
         mList = list;
+        mPaginationController.indexPage = 1;
         updateAdapter();
-        mProgressView.setVisibility(View.GONE);
+        mPaginationController.bindPageChangeListener(mOriginalAdapter, mRecyclerView);
+        if (mProgressView != null) {
+            mProgressView.setVisibility(View.GONE);
+        }
         if (mRecyclerView != null) {
             mRecyclerView.setVisibility(View.VISIBLE);
         }
         searching = false;
+        updateTitle();
+        mPaginationController.updatePaginationIndicator();
+        updateView();
         mPaginationController.queryUnreadSpiderInfo();
     }
 
@@ -1239,11 +1259,18 @@ public class DownloadsScene extends ToolbarScene
             return;
         }
         mList = list;
+        mPaginationController.indexPage = 1;
         updateAdapter();
-        mProgressView.setVisibility(View.GONE);
+        mPaginationController.bindPageChangeListener(mOriginalAdapter, mRecyclerView);
+        if (mProgressView != null) {
+            mProgressView.setVisibility(View.GONE);
+        }
         if (mRecyclerView != null) {
             mRecyclerView.setVisibility(View.VISIBLE);
         }
+        updateTitle();
+        mPaginationController.updatePaginationIndicator();
+        updateView();
         mPaginationController.queryUnreadSpiderInfo();
     }
 

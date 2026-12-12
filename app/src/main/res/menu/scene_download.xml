@@ -197,6 +197,11 @@
       app:showAsAction="never"/>
 
     <item
+      android:id="@+id/action_sync_download_tags"
+      android:title="@string/download_sync_tags"
+      app:showAsAction="never"/>
+
+    <item
         android:id="@+id/import_local_archive"
         android:title="@string/import_local_archive"
         app:showAsAction="never"/>

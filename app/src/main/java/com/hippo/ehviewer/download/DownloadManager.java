@@ -37,6 +37,7 @@ import com.hippo.ehviewer.dao.DownloadLabel;
 import com.hippo.ehviewer.spider.SpiderDen;
 import com.hippo.ehviewer.spider.SpiderInfo;
 import com.hippo.ehviewer.spider.SpiderQueen;
+import com.hippo.ehviewer.sync.GalleryTagsHelper;
 import com.hippo.lib.image.Image;
 //import com.hippo.lib.image.Image1;
 import com.hippo.unifile.UniFile;
@@ -50,6 +51,7 @@ import com.hippo.lib.yorozuya.collect.SparseIJArray;
 import com.hippo.lib.yorozuya.collect.SparseJLArray;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -617,6 +619,7 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
 
         // Save to
         EhDB.putDownloadInfo(info);
+        persistGalleryTagsAsync(galleryInfo);
 
         // Notify
         for (DownloadInfoListener l : mDownloadInfoListeners) {
@@ -653,6 +656,25 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
         // Save to
         EhDB.putDownloadInfo(info);
         mAllInfoMap.put(galleryInfo.gid, info);
+        persistGalleryTagsAsync(galleryInfo);
+    }
+
+    private void persistGalleryTagsAsync(@NonNull GalleryInfo galleryInfo) {
+        final String[] tags = galleryInfo.simpleTags;
+        final long gid = galleryInfo.gid;
+        if (gid <= 0 || tags == null || tags.length == 0) {
+            return;
+        }
+        final List<String> tagCopy = Arrays.asList(tags.clone());
+        IoThreadPoolExecutor.Companion.getInstance().execute(() -> {
+            try {
+                if (!EhDB.inGalleryTags(gid)) {
+                    GalleryTagsHelper.INSTANCE.upsertFromTagStrings(gid, tagCopy);
+                }
+            } catch (Throwable e) {
+                Log.w(TAG, "Failed to persist gallery tags for gid=" + gid, e);
+            }
+        });
     }
 
 

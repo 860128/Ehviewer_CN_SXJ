@@ -396,7 +396,7 @@
     <string name="download_stop_all">全部停止</string>
     <string name="download_reset_reading_progress">重置阅读进度</string>
     <string name="download_search_gallery">搜索画廊</string>
-    <string name="download_search_hint">输入关键字</string>
+    <string name="download_search_hint">输入标题、中文标签或搜索语法 (如 f:stockings$)</string>
     <string name="reset_reading_progress_message">重置所有已下载画廊的阅读进度？</string>
     <string name="reset_reading_progress_processing">正在重置阅读进度...</string>
     <string name="reset_reading_progress_done">阅读进度重置完毕</string>
@@ -1017,5 +1017,15 @@
     <string name="download_random_pick_reroll">换一批</string>
     <string name="download_random_pick_close">关闭</string>
     <string name="download_random_pick_empty">本地暂无已下载的漫画</string>
+    <string name="download_search_all_labels">搜索全部分类标签</string>
+    <string name="download_sync_tags">补全本地标签</string>
+    <string name="download_sync_tags_short">补全标签</string>
+    <string name="download_sync_tags_none_eligible">没有可补全标签的 E 站下载漫画</string>
+    <string name="download_sync_tags_all_present">全部 %d 本已下载漫画均已保存本地标签</string>
+    <string name="download_sync_tags_confirm_message">检测到 %2$d 本已下载漫画中有 %1$d 本缺少本地标签，是否立即联网补全？\n\n仅拉取纯文本标签元数据，不会重新下载漫画图片。</string>
+    <string name="download_sync_tags_start">开始补全</string>
+    <string name="download_sync_tags_progress">正在补全标签：%1$d / %2$d</string>
+    <string name="download_sync_tags_done">标签补全完成：成功 %1$d 本，无数据或失败 %2$d 本</string>
+    <string name="download_sync_tags_cancelled">已取消补全：已检查 %2$d 本，成功保存 %1$d 本</string>
 
 </resources>

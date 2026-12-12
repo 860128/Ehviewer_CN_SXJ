@@ -55,6 +55,7 @@ import com.hippo.ehviewer.dao.LocalFavoritesDao;
 import com.hippo.ehviewer.dao.QuickSearch;
 import com.hippo.ehviewer.dao.QuickSearchDao;
 import com.hippo.ehviewer.download.DownloadManager;
+import com.hippo.ehviewer.sync.GalleryTagsHelper;
 import com.hippo.util.ExceptionUtils;
 import com.hippo.util.SqlUtils;
 import com.hippo.lib.yorozuya.IOUtils;
@@ -74,7 +75,9 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 public class EhDB {
@@ -724,6 +727,17 @@ public class EhDB {
         dao.update(galleryTags);
     }
 
+    public static synchronized void putGalleryTags(GalleryTags galleryTags) {
+        if (galleryTags == null) {
+            return;
+        }
+        if (inGalleryTags(galleryTags.gid)) {
+            updateGalleryTags(galleryTags);
+        } else {
+            insertGalleryTags(galleryTags);
+        }
+    }
+
     public static synchronized void deleteGalleryTags(GalleryTags galleryTags) {
         GalleryTagsDao dao = sDaoSession.getGalleryTagsDao();
         dao.delete(galleryTags);
@@ -1061,9 +1075,19 @@ public class EhDB {
 
             List<GalleryTags> galleryTagsList = session.getGalleryTagsDao().queryBuilder().list();
             List<GalleryTags> currentGalleryTags = sDaoSession.getGalleryTagsDao().queryBuilder().list();
+            Map<Long, GalleryTags> existingTagsByGid = new HashMap<>(currentGalleryTags.size());
+            for (GalleryTags existing : currentGalleryTags) {
+                existingTagsByGid.put(existing.gid, existing);
+            }
             for (GalleryTags tags : galleryTagsList) {
-                if (!currentGalleryTags.contains(tags)) {
+                GalleryTags existing = existingTagsByGid.get(tags.gid);
+                if (existing == null) {
                     insertGalleryTags(tags);
+                    existingTagsByGid.put(tags.gid, tags);
+                } else if (!GalleryTagsHelper.INSTANCE.hasAnyTags(existing)
+                        && GalleryTagsHelper.INSTANCE.hasAnyTags(tags)) {
+                    updateGalleryTags(tags);
+                    existingTagsByGid.put(tags.gid, tags);
                 }
             }
 

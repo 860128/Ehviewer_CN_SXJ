@@ -207,6 +207,9 @@ public class SearchBar extends CardView implements View.OnClickListener,
                     }
                 }
                 keyword = keyword.trim();
+                if (keyword.startsWith("-") || keyword.startsWith("~")) {
+                    keyword = keyword.substring(1).trim();
+                }
 
                 if(!keyword.isEmpty()) 
                 {
@@ -710,22 +713,25 @@ public class SearchBar extends CardView implements View.OnClickListener,
         }
 
         public String replaceCommonSubstring(String tagKey, Editable editable) {
-            String key = tagKey;
-            if (editable.toString().contains(" ")) {
-                StringBuilder builder = new StringBuilder(editable);
-                char c = ' ';
-                while (builder.charAt(builder.length() - 1) != c) {
-                    builder.deleteCharAt(builder.length() - 1);
-                }
-
-                while (builder.length() != 0 && builder.charAt(builder.length() - 1) == c) {
-                    builder.deleteCharAt(builder.length() - 1);
-                }
-
-                builder.append("  ").append(tagKey);
-                key = builder.toString();
+            String raw = editable.toString();
+            int splitIdx = raw.lastIndexOf(' ');
+            String prefix = "";
+            String tail = raw;
+            if (splitIdx >= 0) {
+                prefix = raw.substring(0, splitIdx).trim();
+                tail = raw.substring(splitIdx + 1).trim();
+            } else {
+                tail = raw.trim();
             }
-            return key;
+            String modifier = "";
+            if (tail.startsWith("-") || tail.startsWith("~")) {
+                modifier = tail.substring(0, 1);
+            }
+            String replacement = modifier + tagKey;
+            if (prefix.isEmpty()) {
+                return replacement;
+            }
+            return prefix + " " + replacement;
         }
 
         @Override
@@ -747,10 +753,6 @@ public class SearchBar extends CardView implements View.OnClickListener,
             }
             String groupName;
             String tagName = strings[1];
-            if (isComeFromDownload){
-                groupName = strings[0];
-                return groupName+":"+tagName;
-            }
             if (NAMESPACE_TO_PREFIX.containsKey(strings[0])) {
                 groupName = NAMESPACE_TO_PREFIX.get(strings[0]);
                 return groupName + "\"" + tagName + "$\"";

@@ -37,6 +37,7 @@ import com.hippo.ehviewer.client.parser.GalleryDetailUrlParser
 import com.hippo.ehviewer.download.DownloadManager
 import com.hippo.ehviewer.spider.SpiderInfo
 import com.hippo.ehviewer.spider.SpiderQueen
+import com.hippo.ehviewer.sync.GalleryTagsHelper
 import com.hippo.unifile.UniFile
 import com.hippo.util.ExceptionUtils.throwIfFatal
 import com.hippo.util.IoThreadPoolExecutor
@@ -197,6 +198,12 @@ class RestoreDownloadPreference : Preference {
                 galleryInfoList,
                 EhUrl.getReferer()
             )
+            for (gi in galleryInfoList) {
+                val tags = gi?.simpleTags
+                if (gi != null && tags != null && tags.isNotEmpty()) {
+                    GalleryTagsHelper.upsertFromTagStrings(gi.gid, tags.toList())
+                }
+            }
             return galleryInfoList
         }
 

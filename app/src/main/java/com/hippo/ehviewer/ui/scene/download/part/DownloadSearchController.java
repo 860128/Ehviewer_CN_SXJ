@@ -21,6 +21,7 @@ import android.content.DialogInterface;
 import android.graphics.drawable.Drawable;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 
 import androidx.annotation.NonNull;
@@ -39,6 +40,7 @@ import com.hippo.util.DrawableManager;
 import com.hippo.widget.ProgressView;
 import com.hippo.widget.SearchBarMover;
 
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -75,6 +77,8 @@ public class DownloadSearchController implements SearchBar.Helper, SearchBarMove
         void updateForLabel();
 
         DownloadSearchCallback getDownloadSearchCallback();
+
+        void showSyncTagsDialog();
     }
 
     @NonNull
@@ -83,6 +87,8 @@ public class DownloadSearchController implements SearchBar.Helper, SearchBarMove
     private AlertDialog mSearchDialog;
     private SearchBar mSearchBar;
     @Nullable
+    private CheckBox mSearchAllLabelsCheckBox;
+    @Nullable
     private SearchBarMover mSearchBarMover;
     private boolean mSearchMode = false;
 
@@ -90,8 +96,20 @@ public class DownloadSearchController implements SearchBar.Helper, SearchBarMove
         mHost = host;
     }
 
+    public void destroy() {
+        if (mSearchDialog != null) {
+            mSearchDialog.dismiss();
+            mSearchDialog = null;
+        }
+        mSearchBar = null;
+        mSearchAllLabelsCheckBox = null;
+        mSearchBarMover = null;
+        mSearchMode = false;
+    }
+
     public void gotoSearch(Context context, SearchBar.Helper helper, SearchBarMover.Helper moverHelper) {
         if (mSearchDialog != null) {
+            updateScopeVisibility();
             mSearchDialog.show();
             return;
         }
@@ -101,8 +119,10 @@ public class DownloadSearchController implements SearchBar.Helper, SearchBarMove
 
         LinearLayout linearLayout = (LinearLayout) layoutInflater.inflate(R.layout.download_search_dialog, null);
         mSearchBar = linearLayout.<SearchBar>findViewById(R.id.download_search_bar);
+        mSearchAllLabelsCheckBox = linearLayout.findViewById(R.id.cb_search_all_labels);
         mSearchBar.setHelper(helper);
         mSearchBar.setIsComeFromDownload(true);
+        mSearchBar.setAllowEmptySearch(true);
         mSearchBar.setEditTextHint(R.string.download_search_hint);
         mSearchBar.setLeftDrawable(drawable);
         String searchKey = mHost.getSearchKey();
@@ -116,15 +136,20 @@ public class DownloadSearchController implements SearchBar.Helper, SearchBarMove
 
         mSearchBar.setRightDrawable(DrawableManager.getVectorDrawable(context, R.drawable.v_magnify_x24));
         mSearchBarMover = new SearchBarMover(moverHelper, mSearchBar);
+        updateScopeVisibility();
         mSearchDialog = new AlertDialog.Builder(context)
                 .setMessage(R.string.download_search_gallery)
                 .setView(linearLayout)
                 .setCancelable(true)
                 .setOnDismissListener(this::onSearchDialogDismiss)
+                .setNeutralButton(R.string.download_sync_tags_short, (dialog, which) -> {
+                    dialog.dismiss();
+                    mHost.showSyncTagsDialog();
+                })
                 .setNegativeButton(android.R.string.cancel, (dialog, which) -> {
                     mHost.setSearchKey(null);
                     mSearchBar.setText(null);
-                    mSearchBar.setTitle(null);
+                    mSearchBar.setTitle(R.string.download_search_hint);
                     mSearchBar.applySearch(true);
                     dialog.dismiss();
                 })
@@ -132,6 +157,15 @@ public class DownloadSearchController implements SearchBar.Helper, SearchBarMove
                     mSearchBar.applySearch(true);
                     dialog.dismiss();
                 }).show();
+    }
+
+    private void updateScopeVisibility() {
+        if (mSearchAllLabelsCheckBox == null) {
+            return;
+        }
+        DownloadManager manager = mHost.getDownloadManager();
+        boolean hasLabels = manager != null && !manager.getLabelList().isEmpty();
+        mSearchAllLabelsCheckBox.setVisibility(hasLabels ? View.VISIBLE : View.GONE);
     }
 
     private void onSearchDialogDismiss(DialogInterface dialog) {
@@ -150,23 +184,57 @@ public class DownloadSearchController implements SearchBar.Helper, SearchBarMove
     }
 
     public void startSearching() {
-        mHost.getProgressView().setVisibility(View.VISIBLE);
+        if (mSearchMode && mSearchBar != null) {
+            mSearchMode = false;
+            String searchKey = mHost.getSearchKey();
+            if (searchKey != null && !searchKey.isEmpty()) {
+                mSearchBar.setTitle(searchKey);
+            } else {
+                mSearchBar.setTitle(R.string.download_search_hint);
+            }
+            mSearchBar.setState(SearchBar.STATE_NORMAL);
+        }
+
+        if (mSearchDialog != null && mSearchDialog.isShowing()) {
+            mSearchDialog.dismiss();
+        }
+
+        mHost.updateForLabel();
+
+        String searchKey = mHost.getSearchKey();
+        ProgressView progressView = mHost.getProgressView();
         MyEasyRecyclerView recyclerView = mHost.getRecyclerView();
+        if (searchKey == null || searchKey.trim().isEmpty()) {
+            if (progressView != null) {
+                progressView.setVisibility(View.GONE);
+            }
+            if (recyclerView != null) {
+                recyclerView.setVisibility(View.VISIBLE);
+            }
+            mHost.setSearching(false);
+            return;
+        }
+
+        if (progressView != null) {
+            progressView.setVisibility(View.VISIBLE);
+        }
         if (recyclerView != null) {
             recyclerView.setVisibility(View.GONE);
         }
 
-        if (mSearchMode) {
-            mSearchMode = false;
-            mSearchBar.setTitle(mHost.getSearchKey());
-            mSearchBar.setState(SearchBar.STATE_NORMAL);
+        List<DownloadInfo> source;
+        DownloadManager manager = mHost.getDownloadManager();
+        if (mSearchAllLabelsCheckBox != null
+                && mSearchAllLabelsCheckBox.getVisibility() == View.VISIBLE
+                && mSearchAllLabelsCheckBox.isChecked()
+                && manager != null) {
+            source = new ArrayList<>(manager.getAllDownloadInfoList());
+        } else {
+            List<DownloadInfo> currentList = mHost.getList();
+            source = currentList != null ? new ArrayList<>(currentList) : new ArrayList<>();
         }
 
-        mSearchDialog.dismiss();
-
-        mHost.updateForLabel();
-
-        DownloadListInfosExecutor executor = new DownloadListInfosExecutor(mHost.getList(), mHost.getSearchKey());
+        DownloadListInfosExecutor executor = new DownloadListInfosExecutor(source, searchKey, mHost.getEHContext());
 
         executor.setDownloadSearchingListener(mHost.getDownloadSearchCallback());
 
