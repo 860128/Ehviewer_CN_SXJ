@@ -121,18 +121,7 @@ def _strip_thinking(text: str) -> str:
     return text.strip()
 
 
-def _parse_translation_json(raw: str) -> dict[int, str]:
-    cleaned = _strip_thinking(raw)
-    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"\s*```$", "", cleaned)
-    start = cleaned.find("[")
-    end = cleaned.rfind("]")
-    if start == -1 or end == -1 or end <= start:
-        return {}
-    try:
-        arr = json.loads(cleaned[start : end + 1])
-    except Exception:
-        return {}
+def _extract_mapping_from_list(arr: object) -> dict[int, str]:
     if not isinstance(arr, list):
         return {}
     mapping: dict[int, str] = {}
@@ -148,6 +137,39 @@ def _parse_translation_json(raw: str) -> dict[int, str]:
         if isinstance(zh, str) and zh.strip():
             mapping[idx] = zh.strip()
     return mapping
+
+
+def _parse_translation_json(raw: str) -> dict[int, str]:
+    cleaned = _strip_thinking(raw)
+    cleaned = re.sub(r"```(?:json)?", "", cleaned, flags=re.IGNORECASE).replace("```", "").strip()
+    decoder = json.JSONDecoder()
+    best_mapping: dict[int, str] = {}
+
+    for pos, ch in enumerate(cleaned):
+        if ch != "[":
+            continue
+        try:
+            obj, _ = decoder.raw_decode(cleaned[pos:])
+        except Exception:
+            continue
+        cand = _extract_mapping_from_list(obj)
+        if cand and len(cand) >= len(best_mapping):
+            best_mapping = cand
+
+    if best_mapping:
+        return best_mapping
+
+    # Regex fallback in case an array was truncated before closing bracket
+    fallback: dict[int, str] = {}
+    for m in re.finditer(r'"id"\s*:\s*(\d+)\s*,\s*"zh"\s*:\s*"((?:\\.|[^"\\])*)"', cleaned):
+        try:
+            idx = int(m.group(1))
+            zh = json.loads(f'"{m.group(2)}"')
+            if isinstance(zh, str) and zh.strip():
+                fallback[idx] = zh.strip()
+        except Exception:
+            continue
+    return fallback
 
 
 def _boxes_should_merge(a: TextBox, b: TextBox) -> bool:
@@ -448,13 +470,16 @@ class MangaTranslatorPipeline:
 
         items = [{"id": idx + 1, "src": g.source_text} for idx, g in enumerate(groups)]
         skill_prompt = self._load_skill_prompt()
-        system_prompt = f"{skill_prompt}\n\n当前漫画语言类型：{lang_hint}。"
-
-        user_prompt = json.dumps(items, ensure_ascii=False)
         matched_terms = self._match_glossary([g.source_text for g in groups])
+
+        system_parts = [f"{skill_prompt}\n\n当前漫画语言类型：{lang_hint}。"]
         if matched_terms:
             glossary_lines = "\n".join(f"- {src} -> {zh}" for src, zh in matched_terms)
-            user_prompt += f"\n\n【本页命中术语参考（结合语境灵活选用，勿生硬照搬）】\n{glossary_lines}"
+            system_parts.append(f"【本页参考术语（结合语境灵活选用）】\n{glossary_lines}")
+        system_prompt = "\n\n".join(system_parts)
+
+        # Keep user message strictly pure JSON so the model replies strictly in pure JSON
+        user_prompt = json.dumps(items, ensure_ascii=False)
 
         payload = {
             "model": "qwen4",
@@ -464,10 +489,10 @@ class MangaTranslatorPipeline:
                 {"role": "assistant", "content": _FEW_SHOT_ASSISTANT},
                 {"role": "user", "content": user_prompt},
             ],
-            "temperature": 0.35,
+            "temperature": 0.25,
             "top_p": 0.85,
-            "repeat_penalty": 1.08,
-            "max_tokens": min(3072, max(384, len(groups) * 128)),
+            "repeat_penalty": 1.05,
+            "max_tokens": min(2048, max(320, len(groups) * 80)),
             "chat_template_kwargs": {"enable_thinking": False},
         }
 
@@ -478,11 +503,39 @@ class MangaTranslatorPipeline:
         content = data["choices"][0]["message"]["content"]
         mapping = _parse_translation_json(content)
 
+        if len(mapping) == 0 or (len(groups) >= 3 and len(mapping) < len(groups) // 2):
+            snippet = content.replace("\n", " ")[:120]
+            _log(f"[警告] 首次返回未解析出完整译文 (命中 {len(mapping)}/{len(groups)}，片段: {snippet})，正在极简模式重试...")
+            retry_payload = {
+                "model": "qwen4",
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": (
+                            f"你是漫画汉化组翻译。直接将{lang_hint}气泡对白译成自然口语简体中文，禁止任何解释或思考。"
+                            '只输出单行 JSON 数组：[{"id":1,"zh":"译文"}]'
+                        ),
+                    },
+                    {"role": "user", "content": _FEW_SHOT_USER},
+                    {"role": "assistant", "content": _FEW_SHOT_ASSISTANT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                "temperature": 0.1,
+                "max_tokens": min(2048, max(320, len(groups) * 72)),
+                "chat_template_kwargs": {"enable_thinking": False},
+            }
+            retry_resp = httpx.post(LLM_CHAT_URL, json=retry_payload, timeout=90.0)
+            retry_resp.raise_for_status()
+            retry_content = retry_resp.json()["choices"][0]["message"]["content"]
+            retry_mapping = _parse_translation_json(retry_content)
+            for k, v in retry_mapping.items():
+                mapping.setdefault(k, v)
+
         for idx, grp in enumerate(groups):
             grp.translated_text = mapping.get(idx + 1, grp.source_text)
 
         llm_ms = int((time.perf_counter() - t_llm) * 1000)
-        _log(f"[翻译完成] Qwen4 耗时 {llm_ms / 1000.0:.2f}s（{len(groups)} 个气泡，命中术语 {len(matched_terms)} 条），正在嵌字回传...")
+        _log(f"[翻译完成] Qwen4 耗时 {llm_ms / 1000.0:.2f}s（{len(groups)} 个气泡，成功 {len(mapping)}/{len(groups)}，命中术语 {len(matched_terms)} 条），正在嵌字回传...")
         for idx, grp in enumerate(groups):
             src_short = grp.source_text.replace("\n", " ")[:48]
             zh_short = grp.translated_text.replace("\n", " ")[:48]
