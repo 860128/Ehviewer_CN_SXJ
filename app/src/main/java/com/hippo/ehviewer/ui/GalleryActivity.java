@@ -76,6 +76,9 @@ import com.hippo.ehviewer.gallery.ArchiveGalleryProvider;
 import com.hippo.ehviewer.gallery.DirGalleryProvider;
 import com.hippo.ehviewer.gallery.EhGalleryProvider;
 import com.hippo.ehviewer.gallery.GalleryProvider2;
+import com.hippo.ehviewer.gallery.TranslatedGalleryProvider;
+import com.hippo.ehviewer.translate.GalleryTranslateController;
+import com.hippo.ehviewer.translate.MangaTranslationStore;
 import com.hippo.ehviewer.widget.GalleryGuideView;
 import com.hippo.ehviewer.widget.GalleryHeader;
 import com.hippo.ehviewer.widget.ReversibleSeekBar;
@@ -146,6 +149,12 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
     @Nullable
     private GalleryProvider2 mGalleryProvider;
     @Nullable
+    private TranslatedGalleryProvider mTranslatedProvider;
+    @Nullable
+    private MangaTranslationStore mTranslationStore;
+    @Nullable
+    private GalleryTranslateController mTranslateController;
+    @Nullable
     private GalleryAdapter mGalleryAdapter;
 
     @Nullable
@@ -165,6 +174,8 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
     @Nullable
     private ImageView mAutoTransferPanel;
     @Nullable
+    private ImageView mTranslateBtn;
+    @Nullable
     private TextView mLeftText;
     @Nullable
     private TextView mRightText;
@@ -173,6 +184,7 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
 
     private ObjectAnimator mSeekBarPanelAnimator;
     private ObjectAnimator mAutoTransferAnimator;
+    private ObjectAnimator mTranslateBtnAnimator;
 
     private int mLayoutMode;
     private int mSize;
@@ -195,6 +207,9 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
             if (null != mAutoTransferPanel) {
                 mAutoTransferPanel.requestLayout();
             }
+            if (null != mTranslateBtn) {
+                mTranslateBtn.requestLayout();
+            }
         }
     };
 
@@ -203,6 +218,7 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         public void onAnimationEnd(Animator animation) {
             mSeekBarPanelAnimator = null;
             mAutoTransferAnimator = null;
+            mTranslateBtnAnimator = null;
         }
     };
 
@@ -217,6 +233,10 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
             if (mAutoTransferPanel != null) {
                 mAutoTransferPanel.setVisibility(View.INVISIBLE);
             }
+            mTranslateBtnAnimator = null;
+            if (mTranslateBtn != null) {
+                mTranslateBtn.setVisibility(View.INVISIBLE);
+            }
         }
     };
 
@@ -226,6 +246,7 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
             if (mSeekBarPanel != null) {
                 hideSlider(mSeekBarPanel, mSeekBarPanelAnimator);
                 hideSlider(mAutoTransferPanel, mAutoTransferAnimator);
+                hideSlider(mTranslateBtn, mTranslateBtnAnimator);
             }
         }
     };
@@ -248,19 +269,42 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
             return;
         }
 
+        GalleryProvider2 baseProvider = null;
         if (ACTION_DIR.equals(mAction)) {
             if (mFilename != null) {
-                mGalleryProvider = new DirGalleryProvider(UniFile.fromFile(new File(mFilename)));
+                baseProvider = new DirGalleryProvider(UniFile.fromFile(new File(mFilename)));
             }
         } else if (ACTION_EH.equals(mAction)) {
             if (mGalleryInfo != null) {
-                mGalleryProvider = new EhGalleryProvider(this, mGalleryInfo);
+                baseProvider = new EhGalleryProvider(this, mGalleryInfo);
             }
         } else if (Intent.ACTION_VIEW.equals(mAction)) {
             if (mUri != null) {
                 // Only support zip now
-                mGalleryProvider = new ArchiveGalleryProvider(this, mUri);
+                baseProvider = new ArchiveGalleryProvider(this, mUri);
             }
+        }
+
+        if (baseProvider != null) {
+            String galleryKey = MangaTranslationStore.buildGalleryKey(
+                    mGalleryInfo != null ? mGalleryInfo.gid : -1L,
+                    mFilename,
+                    mUri != null ? mUri.toString() : null
+            );
+            mTranslationStore = new MangaTranslationStore(this);
+            mTranslatedProvider = new TranslatedGalleryProvider(
+                    baseProvider,
+                    mTranslationStore,
+                    galleryKey,
+                    Settings.getTranslateShowByDefault()
+            );
+            mGalleryProvider = mTranslatedProvider;
+            mTranslateController = new GalleryTranslateController(
+                    this,
+                    mTranslatedProvider,
+                    mTranslationStore,
+                    this::onTranslateStateChanged
+            );
         }
     }
 
@@ -399,11 +443,25 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
 
         mSeekBarPanel = ViewUtils.$$(this, R.id.seek_bar_panel);
         mAutoTransferPanel = (ImageView) ViewUtils.$$(this, R.id.auto_transfer);
+        mTranslateBtn = (ImageView) ViewUtils.$$(this, R.id.translate_page_btn);
         mLeftText = (TextView) ViewUtils.$$(mSeekBarPanel, R.id.left);
         mRightText = (TextView) ViewUtils.$$(mSeekBarPanel, R.id.right);
         mSeekBar = (ReversibleSeekBar) ViewUtils.$$(mSeekBarPanel, R.id.seek_bar);
         mSeekBar.setOnSeekBarChangeListener(this);
         mAutoTransferPanel.setOnClickListener(this::autoRead);
+        mTranslateBtn.setOnClickListener(v -> {
+            if (mTranslateController != null) {
+                mTranslateController.onTranslateButtonClick(mCurrentIndex);
+            }
+        });
+        mTranslateBtn.setOnLongClickListener(v -> {
+            if (mTranslateController != null) {
+                mTranslateController.showTranslateMenu(mCurrentIndex, mSize);
+                return true;
+            }
+            return false;
+        });
+        updateTranslateButtonAppearance();
 
         mSize = mGalleryProvider.size();
         mCurrentIndex = startPage;
@@ -495,6 +553,12 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
             mGalleryAdapter.clearUploader();
             mGalleryAdapter = null;
         }
+        if (mTranslateController != null) {
+            mTranslateController.destroy();
+            mTranslateController = null;
+        }
+        mTranslatedProvider = null;
+        mTranslationStore = null;
         if (mGalleryProvider != null) {
             mGalleryProvider.setListener(null);
             mGalleryProvider.stop();
@@ -507,6 +571,7 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         mBattery = null;
         mSeekBarPanel = null;
         mAutoTransferPanel = null;
+        mTranslateBtn = null;
         mLeftText = null;
         mRightText = null;
         mSeekBar = null;
@@ -718,7 +783,27 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         if (mSize <= 0 || mCurrentIndex < 0) {
             mProgress.setText(null);
         } else {
-            mProgress.setText((mCurrentIndex + 1) + "/" + mSize);
+            String suffix = (mTranslatedProvider != null && mTranslatedProvider.isShowingTranslatedPage(mCurrentIndex))
+                    ? getString(R.string.gallery_translate_badge)
+                    : "";
+            mProgress.setText((mCurrentIndex + 1) + "/" + mSize + suffix);
+        }
+    }
+
+    private void onTranslateStateChanged() {
+        updateProgress();
+        updateTranslateButtonAppearance();
+    }
+
+    private void updateTranslateButtonAppearance() {
+        if (mTranslateBtn == null) {
+            return;
+        }
+        boolean showingTranslated = mTranslatedProvider != null && mTranslatedProvider.isShowingTranslatedPage(mCurrentIndex);
+        if (showingTranslated) {
+            mTranslateBtn.setColorFilter(AttrResources.getAttrColor(this, R.attr.widgetColorThemeAccent));
+        } else {
+            mTranslateBtn.clearColorFilter();
         }
     }
 
@@ -858,10 +943,13 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
 
 
     private void showSlider(View sliderPanel, ObjectAnimator animator) {
-        if (null != mSeekBarPanelAnimator) {
+        if (sliderPanel == null) {
+            return;
+        }
+        if (null != animator) {
             animator.cancel();
         }
-        if (sliderPanel == mAutoTransferPanel) {
+        if (sliderPanel == mAutoTransferPanel || sliderPanel == mTranslateBtn) {
             sliderPanel.setTranslationX(sliderPanel.getWidth());
             animator = ObjectAnimator.ofFloat(sliderPanel, "translationX", 0.0f);
         } else {
@@ -878,6 +966,14 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         animator.addListener(mShowSliderListener);
         animator.start();
 
+        if (sliderPanel == mSeekBarPanel) {
+            mSeekBarPanelAnimator = animator;
+        } else if (sliderPanel == mAutoTransferPanel) {
+            mAutoTransferAnimator = animator;
+        } else if (sliderPanel == mTranslateBtn) {
+            mTranslateBtnAnimator = animator;
+        }
+
         if (null != mSystemUiHelper) {
             mSystemUiHelper.show();
             mShowSystemUi = true;
@@ -886,10 +982,13 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
 
 
     private void hideSlider(View sliderPanel, ObjectAnimator animator) {
+        if (sliderPanel == null) {
+            return;
+        }
         if (null != animator) {
             animator.cancel();
         }
-        if (sliderPanel == mAutoTransferPanel) {
+        if (sliderPanel == mAutoTransferPanel || sliderPanel == mTranslateBtn) {
             animator = ObjectAnimator.ofFloat(sliderPanel, "translationX", sliderPanel.getWidth());
         } else {
             animator = ObjectAnimator.ofFloat(sliderPanel, "translationY", sliderPanel.getHeight());
@@ -900,6 +999,14 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         animator.addUpdateListener(mUpdateSliderListener);
         animator.addListener(mHideSliderListener);
         animator.start();
+
+        if (sliderPanel == mSeekBarPanel) {
+            mSeekBarPanelAnimator = animator;
+        } else if (sliderPanel == mAutoTransferPanel) {
+            mAutoTransferAnimator = animator;
+        } else if (sliderPanel == mTranslateBtn) {
+            mTranslateBtnAnimator = animator;
+        }
 
         if (null != mSystemUiHelper) {
             mSystemUiHelper.hide();
@@ -1129,7 +1236,14 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         builder.setTitle(resources.getString(R.string.page_menu_title, page + 1));
 
         final CharSequence[] items;
-        items = new CharSequence[]{getString(R.string.page_menu_refresh), getString(R.string.page_menu_share), getString(R.string.page_menu_save), getString(R.string.page_menu_save_to)};
+        items = new CharSequence[]{
+                getString(R.string.page_menu_refresh),
+                getString(R.string.page_menu_share),
+                getString(R.string.page_menu_save),
+                getString(R.string.page_menu_save_to),
+                getString(R.string.gallery_translate_current_page),
+                getString(R.string.gallery_translate_menu_title)
+        };
         pageDialogListener(builder, items, page);
         builder.show();
     }
@@ -1153,6 +1267,16 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
                     break;
                 case 3: // Save to
                     saveImageTo(page);
+                    break;
+                case 4: // Translate this page
+                    if (mTranslateController != null) {
+                        mTranslateController.translateSinglePage(page, true);
+                    }
+                    break;
+                case 5: // Translation menu
+                    if (mTranslateController != null) {
+                        mTranslateController.showTranslateMenu(page, mSize);
+                    }
                     break;
             }
         });
@@ -1365,9 +1489,11 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
             if (mSeekBarPanel.getVisibility() == View.VISIBLE) {
                 hideSlider(mSeekBarPanel, mSeekBarPanelAnimator);
                 hideSlider(mAutoTransferPanel, mAutoTransferAnimator);
+                hideSlider(mTranslateBtn, mTranslateBtnAnimator);
             } else {
                 showSlider(mSeekBarPanel, mSeekBarPanelAnimator);
                 showSlider(mAutoTransferPanel, mAutoTransferAnimator);
+                showSlider(mTranslateBtn, mTranslateBtnAnimator);
                 SimpleHandler.getInstance().postDelayed(mHideSliderRunnable, HIDE_SLIDER_DELAY);
             }
         }
@@ -1398,6 +1524,7 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
                     GalleryActivity.this.mCurrentIndex = mValue;
                     updateSlider();
                     updateProgress();
+                    updateTranslateButtonAppearance();
                     break;
                 case KEY_TAP_MENU_AREA:
                     onTapMenuArea();

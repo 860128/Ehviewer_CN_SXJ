@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+python-multipart
+httpx
+pillow
+numpy
+opencv-python-headless
+rapidocr-onnxruntime
+manga-ocr

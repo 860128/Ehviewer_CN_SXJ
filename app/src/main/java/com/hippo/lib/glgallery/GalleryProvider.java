@@ -90,6 +90,10 @@ public abstract class GalleryProvider {
         mImageCache.remove(index);
     }
 
+    public void clearCache() {
+        mImageCache.evictAll();
+    }
+
     protected abstract void onRequest(int index);
 
     protected abstract void onForceRequest(int index);

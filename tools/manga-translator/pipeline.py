@@ -1,0 +1,565 @@
+import json
+import os
+import re
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import List, Optional, Tuple
+
+import cv2
+import httpx
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+from rapidocr_onnxruntime import RapidOCR
+
+LLM_CHAT_URL = os.environ.get("QWEN4_CHAT_URL", "http://127.0.0.1:8080/v1/chat/completions")
+LLM_HEALTH_URL = os.environ.get("QWEN4_HEALTH_URL", "http://127.0.0.1:8080/health")
+
+FONT_CANDIDATES = [
+    r"C:\Windows\Fonts\msyhbd.ttc",
+    r"C:\Windows\Fonts\Noto Sans SC Bold (TrueType).otf",
+    r"C:\Windows\Fonts\simhei.ttf",
+    r"C:\Windows\Fonts\msyh.ttc",
+    r"C:\Windows\Fonts\NotoSansSC-VF.ttf",
+]
+
+_CJK_OR_KANA_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
+_LATIN_RE = re.compile(r"[A-Za-z]")
+_PUNCT_ONLY_RE = re.compile(r"^[\W_0-9\s…ー・〜~!?！？。、「」『』（）()\[\]\-+=*/\\.,:;\"']+$")
+_PURE_NUMBER_RE = re.compile(r"^[\-\s]*\d{1,4}[\-\s]*$")
+
+
+@dataclass
+class TextBox:
+    x1: int
+    y1: int
+    x2: int
+    y2: int
+    rapid_text: str
+    score: float
+
+    @property
+    def w(self) -> int:
+        return max(1, self.x2 - self.x1)
+
+    @property
+    def h(self) -> int:
+        return max(1, self.y2 - self.y1)
+
+    @property
+    def is_vertical(self) -> bool:
+        return self.h > self.w * 1.25
+
+
+@dataclass
+class BubbleGroup:
+    boxes: List[TextBox] = field(default_factory=list)
+    x1: int = 0
+    y1: int = 0
+    x2: int = 0
+    y2: int = 0
+    is_vertical: bool = False
+    source_text: str = ""
+    translated_text: str = ""
+
+    def recompute_bounds(self) -> None:
+        self.x1 = min(b.x1 for b in self.boxes)
+        self.y1 = min(b.y1 for b in self.boxes)
+        self.x2 = max(b.x2 for b in self.boxes)
+        self.y2 = max(b.y2 for b in self.boxes)
+        vert_area = sum(b.w * b.h for b in self.boxes if b.is_vertical)
+        total_area = sum(b.w * b.h for b in self.boxes)
+        self.is_vertical = vert_area >= total_area * 0.5
+
+
+def _resolve_font_path() -> Optional[str]:
+    for path in FONT_CANDIDATES:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _strip_thinking(text: str) -> str:
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
+    return text.strip()
+
+
+def _parse_translation_json(raw: str) -> dict[int, str]:
+    cleaned = _strip_thinking(raw)
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    start = cleaned.find("[")
+    end = cleaned.rfind("]")
+    if start == -1 or end == -1 or end <= start:
+        return {}
+    try:
+        arr = json.loads(cleaned[start : end + 1])
+    except Exception:
+        return {}
+    if not isinstance(arr, list):
+        return {}
+    mapping: dict[int, str] = {}
+    for item in arr:
+        if not isinstance(item, dict):
+            continue
+        raw_id = item.get("id")
+        try:
+            idx = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        zh = item.get("zh") or item.get("text") or item.get("translation") or ""
+        if isinstance(zh, str) and zh.strip():
+            mapping[idx] = zh.strip()
+    return mapping
+
+
+def _boxes_should_merge(a: TextBox, b: TextBox) -> bool:
+    # Allow small square trailing punctuation/kana boxes to merge with an adjacent vertical column
+    a_vert = a.is_vertical
+    b_vert = b.is_vertical
+    if a_vert != b_vert:
+        small, big = (a, b) if (a.w * a.h) < (b.w * b.h) else (b, a)
+        if big.is_vertical and small.w <= big.w * 1.6 and small.h <= big.w * 2.0:
+            x_overlap = min(a.x2, b.x2) - max(a.x1, b.x1)
+            y_gap = max(0, max(a.y1, b.y1) - min(a.y2, b.y2))
+            if x_overlap >= -big.w * 0.25 and y_gap <= big.w * 0.8:
+                return True
+        return False
+
+    if a_vert:
+        y_overlap = min(a.y2, b.y2) - max(a.y1, b.y1)
+        min_h = min(a.h, b.h)
+        max_w = max(a.w, b.w)
+        x_gap = max(0, max(a.x1, b.x1) - min(a.x2, b.x2))
+        y_gap = max(0, max(a.y1, b.y1) - min(a.y2, b.y2))
+        if y_overlap >= min_h * 0.25 and x_gap <= max_w * 1.45:
+            return True
+        if y_gap <= max(a.h, b.h) * 0.35 and x_gap <= max_w * 0.6:
+            return True
+        return False
+
+    x_overlap = min(a.x2, b.x2) - max(a.x1, b.x1)
+    min_w = min(a.w, b.w)
+    max_h = max(a.h, b.h)
+    y_gap = max(0, max(a.y1, b.y1) - min(a.y2, b.y2))
+    x_gap = max(0, max(a.x1, b.x1) - min(a.x2, b.x2))
+    if x_overlap >= min_w * 0.20 and y_gap <= max_h * 1.15:
+        return True
+    if x_gap <= max_h * 1.2 and y_gap <= max_h * 0.35:
+        return True
+    return False
+
+
+def _is_meaningful_text(text: str) -> bool:
+    s = text.strip()
+    if not s:
+        return False
+    if _PURE_NUMBER_RE.match(s):
+        return False
+    if _PUNCT_ONLY_RE.match(s):
+        return False
+    return True
+
+
+def _wrap_text(text: str, draw: ImageDraw.ImageDraw, font: ImageFont.FreeTypeFont, max_width: int) -> List[str]:
+    lines: List[str] = []
+    for paragraph in text.splitlines():
+        p = paragraph.strip()
+        if not p:
+            continue
+        current = ""
+        i = 0
+        while i < len(p):
+            ch = p[i]
+            # Keep ASCII words together when possible
+            if ch.isascii() and ch.isalnum():
+                j = i + 1
+                while j < len(p) and p[j].isascii() and (p[j].isalnum() or p[j] in "'-"):
+                    j += 1
+                token = p[i:j]
+                i = j
+            else:
+                token = ch
+                i += 1
+
+            candidate = (current + token) if current else token
+            bbox = draw.textbbox((0, 0), candidate, font=font)
+            width = bbox[2] - bbox[0]
+            if width <= max_width or not current:
+                current = candidate
+            else:
+                lines.append(current.strip())
+                current = token.lstrip()
+        if current.strip():
+            lines.append(current.strip())
+    return lines or [text]
+
+
+class MangaTranslatorPipeline:
+    def __init__(self) -> None:
+        self.rapid_ocr = RapidOCR(text_score=0.0, box_thresh=0.3, unclip_ratio=1.8)
+        self._manga_ocr = None
+        self._manga_ocr_lock = threading.Lock()
+        self._manga_ocr_failed = False
+        self.font_path = _resolve_font_path()
+        self._font_cache: dict[int, ImageFont.FreeTypeFont] = {}
+
+    def ocr_engine_label(self) -> str:
+        if self._manga_ocr is not None:
+            return "manga-ocr(CPU)+rapidocr"
+        if self._manga_ocr_failed:
+            return "rapidocr"
+        return "manga-ocr(lazy-CPU)+rapidocr"
+
+    def _get_manga_ocr(self):
+        if self._manga_ocr is not None:
+            return self._manga_ocr
+        if self._manga_ocr_failed:
+            return None
+        with self._manga_ocr_lock:
+            if self._manga_ocr is not None:
+                return self._manga_ocr
+            if self._manga_ocr_failed:
+                return None
+            try:
+                from manga_ocr import MangaOcr
+
+                self._manga_ocr = MangaOcr(force_cpu=True)
+            except Exception as exc:
+                print(f"[WARN] Failed to load MangaOcr on CPU, falling back to RapidOCR: {exc}")
+                self._manga_ocr_failed = True
+                return None
+        return self._manga_ocr
+
+    def _get_font(self, size: int) -> ImageFont.ImageFont:
+        if self.font_path is None:
+            return ImageFont.load_default()
+        cached = self._font_cache.get(size)
+        if cached is not None:
+            return cached
+        font = ImageFont.truetype(self.font_path, size=size)
+        self._font_cache[size] = font
+        return font
+
+    def detect_and_group(self, img_bgr: np.ndarray, source_lang: str) -> List[BubbleGroup]:
+        h_img, w_img = img_bgr.shape[:2]
+        result, _ = self.rapid_ocr(img_bgr)
+        if not result:
+            return []
+
+        boxes: List[TextBox] = []
+        for item in result:
+            poly, text, score = item[0], item[1], float(item[2])
+            xs = [int(round(pt[0])) for pt in poly]
+            ys = [int(round(pt[1])) for pt in poly]
+            x1 = max(0, min(xs))
+            y1 = max(0, min(ys))
+            x2 = min(w_img, max(xs))
+            y2 = min(h_img, max(ys))
+            if (x2 - x1) < 10 or (y2 - y1) < 10:
+                continue
+            boxes.append(TextBox(x1, y1, x2, y2, str(text or "").strip(), score))
+
+        if not boxes:
+            return []
+
+        n = len(boxes)
+        visited = [False] * n
+        groups: List[BubbleGroup] = []
+        for i in range(n):
+            if visited[i]:
+                continue
+            visited[i] = True
+            queue = [i]
+            cluster = []
+            while queue:
+                cur = queue.pop(0)
+                cluster.append(boxes[cur])
+                for j in range(n):
+                    if not visited[j] and _boxes_should_merge(boxes[cur], boxes[j]):
+                        visited[j] = True
+                        queue.append(j)
+            grp = BubbleGroup(boxes=cluster)
+            grp.recompute_bounds()
+            groups.append(grp)
+
+        # Sort in natural reading order
+        band_h = max(40, int(h_img * 0.14))
+        rtl = source_lang == "ja" or (
+            source_lang == "auto" and sum(1 for g in groups if g.is_vertical) >= len(groups) * 0.4
+        )
+        if rtl:
+            groups.sort(key=lambda g: (((g.y1 + g.y2) // 2) // band_h, -((g.x1 + g.x2) // 2)))
+        else:
+            groups.sort(key=lambda g: (((g.y1 + g.y2) // 2) // band_h, (g.x1 + g.x2) // 2))
+        return groups
+
+    def extract_text(self, img_rgb: Image.Image, groups: List[BubbleGroup], source_lang: str) -> List[BubbleGroup]:
+        w_img, h_img = img_rgb.size
+        active_groups: List[BubbleGroup] = []
+
+        for grp in groups:
+            use_manga_ocr = False
+            if source_lang == "ja":
+                use_manga_ocr = True
+            elif source_lang == "auto":
+                joined_rapid = " ".join(b.rapid_text for b in grp.boxes)
+                if grp.is_vertical or _CJK_OR_KANA_RE.search(joined_rapid) or not _LATIN_RE.search(joined_rapid):
+                    use_manga_ocr = True
+
+            extracted = ""
+            if use_manga_ocr:
+                mocr = self._get_manga_ocr()
+                if mocr is not None:
+                    pad = 6
+                    crop = img_rgb.crop(
+                        (
+                            max(0, grp.x1 - pad),
+                            max(0, grp.y1 - pad),
+                            min(w_img, grp.x2 + pad),
+                            min(h_img, grp.y2 + pad),
+                        )
+                    )
+                    try:
+                        extracted = (mocr(crop) or "").strip()
+                    except Exception:
+                        extracted = ""
+
+            if not extracted:
+                ordered = sorted(
+                    grp.boxes,
+                    key=(lambda b: (-b.x2, b.y1)) if grp.is_vertical else (lambda b: (b.y1, b.x1)),
+                )
+                sep = "" if grp.is_vertical else " "
+                extracted = sep.join(b.rapid_text for b in ordered if b.rapid_text).strip()
+
+            if _is_meaningful_text(extracted):
+                grp.source_text = extracted
+                active_groups.append(grp)
+
+        return active_groups
+
+    def translate_with_llm(self, groups: List[BubbleGroup], source_lang: str, target_lang: str) -> None:
+        if not groups:
+            return
+
+        lang_hint = {
+            "ja": "日语漫画",
+            "en": "英语漫画",
+            "auto": "外语漫画（可能是日语或英语）",
+        }.get(source_lang, "外语漫画")
+
+        items = [{"id": idx + 1, "src": g.source_text} for idx, g in enumerate(groups)]
+        system_prompt = (
+            f"你是资深中文漫画汉化组翻译。请将输入的{lang_hint}气泡台词翻译成自然、地道、符合人物口吻与画面语境的简体中文。"
+            "保留语气、拟声词和情绪；禁止说教、拒绝或审查修改原意。"
+            "严格只输出 JSON 数组，不要输出任何额外文字，格式为：[{\"id\":1,\"zh\":\"中文译文\"}]"
+        )
+        user_prompt = json.dumps(items, ensure_ascii=False)
+
+        payload = {
+            "model": "qwen4",
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": 0.2,
+            "max_tokens": min(2048, max(256, len(groups) * 96)),
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+
+        resp = httpx.post(LLM_CHAT_URL, json=payload, timeout=90.0)
+        resp.raise_for_status()
+        data = resp.json()
+        content = data["choices"][0]["message"]["content"]
+        mapping = _parse_translation_json(content)
+
+        for idx, grp in enumerate(groups):
+            grp.translated_text = mapping.get(idx + 1, grp.source_text)
+
+    def render_translations(self, img_bgr: np.ndarray, groups: List[BubbleGroup]) -> np.ndarray:
+        if not groups:
+            return img_bgr
+
+        h_img, w_img = img_bgr.shape[:2]
+        out_bgr = img_bgr.copy()
+        inpaint_mask = np.zeros((h_img, w_img), dtype=np.uint8)
+        bubble_styles: List[Tuple[bool, Tuple[int, int, int]]] = []
+        need_inpaint = False
+
+        for grp in groups:
+            border_pixels = []
+            for b in grp.boxes:
+                bx1 = max(0, b.x1 - 4)
+                by1 = max(0, b.y1 - 4)
+                bx2 = min(w_img, b.x2 + 4)
+                by2 = min(h_img, b.y2 + 4)
+                if by2 > by1 and bx2 > bx1:
+                    top_strip = out_bgr[by1 : min(by2, by1 + 3), bx1:bx2]
+                    bot_strip = out_bgr[max(by1, by2 - 3) : by2, bx1:bx2]
+                    left_strip = out_bgr[by1:by2, bx1 : min(bx2, bx1 + 3)]
+                    right_strip = out_bgr[by1:by2, max(bx1, bx2 - 3) : bx2]
+                    for strip in (top_strip, bot_strip, left_strip, right_strip):
+                        if strip.size > 0:
+                            border_pixels.append(strip.reshape(-1, 3))
+
+            if border_pixels:
+                all_px = np.concatenate(border_pixels, axis=0)
+                med_bgr = np.median(all_px, axis=0).astype(np.uint8)
+            else:
+                med_bgr = np.array([255, 255, 255], dtype=np.uint8)
+
+            lum = 0.114 * med_bgr[0] + 0.587 * med_bgr[1] + 0.299 * med_bgr[2]
+            is_light_bubble = lum >= 180.0
+            bg_rgb = (int(med_bgr[2]), int(med_bgr[1]), int(med_bgr[0]))
+            bubble_styles.append((is_light_bubble, bg_rgb))
+
+            if is_light_bubble:
+                fill_color = (int(med_bgr[0]), int(med_bgr[1]), int(med_bgr[2]))
+                for b in grp.boxes:
+                    pad = 4
+                    px1 = max(0, b.x1 - pad)
+                    py1 = max(0, b.y1 - pad)
+                    px2 = min(w_img, b.x2 + pad)
+                    py2 = min(h_img, b.y2 + pad)
+                    cv2.rectangle(out_bgr, (px1, py1), (px2, py2), fill_color, thickness=-1)
+            else:
+                need_inpaint = True
+                for b in grp.boxes:
+                    pad = 5
+                    px1 = max(0, b.x1 - pad)
+                    py1 = max(0, b.y1 - pad)
+                    px2 = min(w_img, b.x2 + pad)
+                    py2 = min(h_img, b.y2 + pad)
+                    cv2.rectangle(inpaint_mask, (px1, py1), (px2, py2), 255, thickness=-1)
+
+        if need_inpaint:
+            out_bgr = cv2.inpaint(out_bgr, inpaint_mask, 5, cv2.INPAINT_TELEA)
+
+        pil_img = Image.fromarray(cv2.cvtColor(out_bgr, cv2.COLOR_BGR2RGB))
+        draw = ImageDraw.Draw(pil_img)
+
+        for grp, (is_light_bubble, bg_rgb) in zip(groups, bubble_styles):
+            text = grp.translated_text.strip()
+            if not text:
+                continue
+
+            # Expand drawing area slightly on light bubbles for cleaner horizontal Chinese layout
+            expand_x = 4 if is_light_bubble else 2
+            expand_y = 2
+            bx1 = max(0, grp.x1 - expand_x)
+            by1 = max(0, grp.y1 - expand_y)
+            bx2 = min(w_img, grp.x2 + expand_x)
+            by2 = min(h_img, grp.y2 + expand_y)
+            bw = max(24, bx2 - bx1)
+            bh = max(24, by2 - by1)
+
+            # For narrow single-column vertical bubbles inside light bubbles, widen safely if surrounding pixels are light
+            if is_light_bubble and bw < 100 and bh > bw * 1.6:
+                target_w = min(110, max(bw, int(bh * 0.52)))
+                extra = (target_w - bw) // 2
+                cand_x1 = max(0, bx1 - extra)
+                cand_x2 = min(w_img, bx2 + extra)
+                # Check top/middle/bottom sample points at expanded edges stay light (inside the speech bubble)
+                mid_y = (by1 + by2) // 2
+                left_px = out_bgr[mid_y, cand_x1]
+                right_px = out_bgr[mid_y, min(w_img - 1, cand_x2 - 1)]
+                left_lum = 0.114 * left_px[0] + 0.587 * left_px[1] + 0.299 * left_px[2]
+                right_lum = 0.114 * right_px[0] + 0.587 * right_px[1] + 0.299 * right_px[2]
+                if left_lum >= 180.0 and right_lum >= 180.0:
+                    bx1, bx2 = cand_x1, cand_x2
+                    bw = max(24, bx2 - bx1)
+
+            pad_x = max(3, min(10, bw // 14))
+            pad_y = max(3, min(10, bh // 14))
+            inner_w = max(16, bw - pad_x * 2)
+            inner_h = max(16, bh - pad_y * 2)
+
+            max_font = min(42, max(16, int(min(inner_w, inner_h) * 0.42)))
+            min_font = 12
+            chosen_font = self._get_font(min_font)
+            chosen_lines = _wrap_text(text, draw, chosen_font, inner_w)
+
+            lo, hi = min_font, max_font
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                fnt = self._get_font(mid)
+                lines = _wrap_text(text, draw, fnt, inner_w)
+                line_h = int(mid * 1.24)
+                total_h = line_h * len(lines)
+                max_line_w = max((draw.textbbox((0, 0), ln, font=fnt)[2] for ln in lines), default=0)
+                if total_h <= inner_h and max_line_w <= inner_w:
+                    chosen_font = fnt
+                    chosen_lines = lines
+                    lo = mid + 1
+                else:
+                    hi = mid - 1
+
+            font_size = getattr(chosen_font, "size", min_font)
+            line_h = int(font_size * 1.24)
+            total_h = line_h * len(chosen_lines)
+            start_y = by1 + max(0, (bh - total_h) // 2)
+            center_x = (bx1 + bx2) // 2
+
+            if is_light_bubble:
+                text_color = (20, 20, 20)
+                stroke_w = 0
+                stroke_fill = None
+            else:
+                lum = 0.299 * bg_rgb[0] + 0.587 * bg_rgb[1] + 0.114 * bg_rgb[2]
+                if lum < 140:
+                    text_color = (250, 250, 250)
+                    stroke_fill = (15, 15, 15)
+                else:
+                    text_color = (15, 15, 15)
+                    stroke_fill = (250, 250, 250)
+                stroke_w = 2
+
+            for idx, line in enumerate(chosen_lines):
+                bbox = draw.textbbox((0, 0), line, font=chosen_font)
+                lw = bbox[2] - bbox[0]
+                lx = center_x - lw // 2 - bbox[0]
+                ly = start_y + idx * line_h - bbox[1]
+                draw.text(
+                    (lx, ly),
+                    line,
+                    font=chosen_font,
+                    fill=text_color,
+                    stroke_width=stroke_w,
+                    stroke_fill=stroke_fill,
+                )
+
+        return cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+
+    def process_image_bytes(
+        self, image_bytes: bytes, source_lang: str = "auto", target_lang: str = "zh-CN"
+    ) -> Tuple[bytes, int, int]:
+        t0 = time.perf_counter()
+        arr = np.frombuffer(image_bytes, dtype=np.uint8)
+        img_bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img_bgr is None:
+            raise ValueError("Unable to decode uploaded image")
+
+        groups = self.detect_and_group(img_bgr, source_lang)
+        if not groups:
+            ok, encoded = cv2.imencode(".jpg", img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            if not ok:
+                raise RuntimeError("Failed to encode image")
+            return encoded.tobytes(), 0, int((time.perf_counter() - t0) * 1000)
+
+        img_rgb = Image.fromarray(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB))
+        active_groups = self.extract_text(img_rgb, groups, source_lang)
+        if not active_groups:
+            ok, encoded = cv2.imencode(".jpg", img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            if not ok:
+                raise RuntimeError("Failed to encode image")
+            return encoded.tobytes(), 0, int((time.perf_counter() - t0) * 1000)
+
+        self.translate_with_llm(active_groups, source_lang, target_lang)
+        rendered = self.render_translations(img_bgr, active_groups)
+
+        ok, encoded = cv2.imencode(".jpg", rendered, [cv2.IMWRITE_JPEG_QUALITY, 88])
+        if not ok:
+            raise RuntimeError("Failed to encode translated JPEG")
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        return encoded.tobytes(), len(active_groups), elapsed_ms

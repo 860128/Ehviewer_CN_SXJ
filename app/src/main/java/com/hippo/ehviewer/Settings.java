@@ -1595,4 +1595,43 @@ public class Settings {
     public static void putDownloadRandomPickCount(int value) {
         putInt(KEY_DOWNLOAD_RANDOM_PICK_COUNT, value);
     }
+
+    private static final String KEY_TRANSLATE_SERVER_URL = "translate_server_url";
+    private static final String KEY_TRANSLATE_SOURCE_LANG = "translate_source_lang";
+    private static final String KEY_TRANSLATE_SHOW_BY_DEFAULT = "translate_show_by_default";
+
+    @NonNull
+    public static String getTranslateServerUrl() {
+        String url = getString(KEY_TRANSLATE_SERVER_URL, "");
+        return url != null ? url : "";
+    }
+
+    public static void putTranslateServerUrl(@Nullable String url) {
+        putString(KEY_TRANSLATE_SERVER_URL, url != null ? url.trim() : "");
+    }
+
+    @NonNull
+    public static String getTranslateSourceLang() {
+        String lang = getString(KEY_TRANSLATE_SOURCE_LANG, "auto");
+        if ("ja".equals(lang) || "en".equals(lang) || "auto".equals(lang)) {
+            return lang;
+        }
+        return "auto";
+    }
+
+    public static void putTranslateSourceLang(@Nullable String lang) {
+        if ("ja".equals(lang) || "en".equals(lang)) {
+            putString(KEY_TRANSLATE_SOURCE_LANG, lang);
+        } else {
+            putString(KEY_TRANSLATE_SOURCE_LANG, "auto");
+        }
+    }
+
+    public static boolean getTranslateShowByDefault() {
+        return getBoolean(KEY_TRANSLATE_SHOW_BY_DEFAULT, true);
+    }
+
+    public static void putTranslateShowByDefault(boolean value) {
+        putBoolean(KEY_TRANSLATE_SHOW_BY_DEFAULT, value);
+    }
 }
