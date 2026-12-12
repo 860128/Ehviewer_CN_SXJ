@@ -1120,6 +1120,10 @@
     <string name="gallery_translate_retranslate_page">Re-translate this page</string>
     <string name="gallery_translate_auto_on">Auto-translate on page turn: ON</string>
     <string name="gallery_translate_auto_off">Auto-translate on page turn: OFF</string>
+    <string name="gallery_translate_status_pill_on">Top progress indicator: Shown</string>
+    <string name="gallery_translate_status_pill_off">Top progress indicator: Hidden</string>
+    <string name="gallery_translate_status_pill_shown_toast">Top progress indicator shown</string>
+    <string name="gallery_translate_status_pill_hidden_toast">Top progress indicator hidden</string>
     <string name="gallery_translate_auto_enabled_toast">Auto-translate enabled for this gallery</string>
     <string name="gallery_translate_auto_disabled_toast">Auto-translate disabled</string>
     <string name="gallery_translate_auto_paused">Auto-translate paused: %s</string>

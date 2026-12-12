@@ -77,7 +77,7 @@ class GalleryTranslateController(
                     }
                     val sec = ((SystemClock.elapsedRealtime() - startElapsed) / 1000L).toInt().coerceAtLeast(0)
                     target.text = formatter(sec)
-                    target.visibility = View.VISIBLE
+                    target.visibility = if (Settings.getTranslateShowStatusPill()) View.VISIBLE else View.GONE
                     mainHandler.postDelayed(this, 1000L)
                 }
             }
@@ -89,6 +89,10 @@ class GalleryTranslateController(
     private fun showTransientStatus(text: String, durationMs: Long = 1600L) {
         runOnUi {
             clearStatusCallbacks()
+            if (!Settings.getTranslateShowStatusPill()) {
+                statusView?.visibility = View.GONE
+                return@runOnUi
+            }
             val tv = statusView ?: return@runOnUi
             if (!isActivityValid()) {
                 return@runOnUi
@@ -203,12 +207,16 @@ class GalleryTranslateController(
             activity.getString(R.string.gallery_translate_settings)
         }
 
+        val showStatusPill = Settings.getTranslateShowStatusPill()
         val items = arrayOf<CharSequence>(
             activity.getString(
                 if (hasCurrentCached) R.string.gallery_translate_retranslate_page else R.string.gallery_translate_current_page
             ),
             activity.getString(
                 if (autoTranslateEnabled) R.string.gallery_translate_auto_on else R.string.gallery_translate_auto_off
+            ),
+            activity.getString(
+                if (showStatusPill) R.string.gallery_translate_status_pill_on else R.string.gallery_translate_status_pill_off
             ),
             activity.getString(
                 if (provider.isShowTranslated) R.string.gallery_translate_show_original else R.string.gallery_translate_show_translated
@@ -241,6 +249,20 @@ class GalleryTranslateController(
                         }
                     }
                     2 -> {
+                        val nextShowPill = !Settings.getTranslateShowStatusPill()
+                        Settings.putTranslateShowStatusPill(nextShowPill)
+                        statusView?.visibility = if (nextShowPill && statusTickerRunnable != null) {
+                            View.VISIBLE
+                        } else {
+                            View.GONE
+                        }
+                        Toast.makeText(
+                            activity,
+                            if (nextShowPill) R.string.gallery_translate_status_pill_shown_toast else R.string.gallery_translate_status_pill_hidden_toast,
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    3 -> {
                         val nextShow = !provider.isShowTranslated
                         if (!nextShow) {
                             autoTranslateEnabled = false
@@ -254,8 +276,8 @@ class GalleryTranslateController(
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    3 -> batchTranslate(currentPage.coerceAtLeast(0), effectiveTotal)
-                    4 -> {
+                    4 -> batchTranslate(currentPage.coerceAtLeast(0), effectiveTotal)
+                    5 -> {
                         val removed = store.clearGallery(provider.galleryKey)
                         provider.clearCache()
                         provider.notifyDataChanged()
@@ -266,7 +288,7 @@ class GalleryTranslateController(
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    5 -> showSettingsDialog(null)
+                    6 -> showSettingsDialog(null)
                 }
             }
             .show()

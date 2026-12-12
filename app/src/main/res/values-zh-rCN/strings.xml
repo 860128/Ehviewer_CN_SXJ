@@ -1032,6 +1032,10 @@
     <string name="gallery_translate_retranslate_page">重新翻译当前页</string>
     <string name="gallery_translate_auto_on">翻页自动翻译：已开启</string>
     <string name="gallery_translate_auto_off">翻页自动翻译：已关闭</string>
+    <string name="gallery_translate_status_pill_on">顶部翻译进度提示：显示</string>
+    <string name="gallery_translate_status_pill_off">顶部翻译进度提示：隐藏</string>
+    <string name="gallery_translate_status_pill_shown_toast">已显示顶部翻译进度提示</string>
+    <string name="gallery_translate_status_pill_hidden_toast">已隐藏顶部翻译进度提示</string>
     <string name="gallery_translate_auto_enabled_toast">已开启翻页自动翻译（翻页自动续译）</string>
     <string name="gallery_translate_auto_disabled_toast">已关闭翻页自动翻译</string>
     <string name="gallery_translate_auto_paused">自动翻译已暂停：%s</string>

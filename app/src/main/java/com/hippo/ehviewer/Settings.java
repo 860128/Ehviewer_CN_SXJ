@@ -1599,6 +1599,7 @@ public class Settings {
     private static final String KEY_TRANSLATE_SERVER_URL = "translate_server_url";
     private static final String KEY_TRANSLATE_SOURCE_LANG = "translate_source_lang";
     private static final String KEY_TRANSLATE_SHOW_BY_DEFAULT = "translate_show_by_default";
+    private static final String KEY_TRANSLATE_SHOW_STATUS_PILL = "translate_show_status_pill";
 
     @NonNull
     public static String getTranslateServerUrl() {
@@ -1633,5 +1634,13 @@ public class Settings {
 
     public static void putTranslateShowByDefault(boolean value) {
         putBoolean(KEY_TRANSLATE_SHOW_BY_DEFAULT, value);
+    }
+
+    public static boolean getTranslateShowStatusPill() {
+        return getBoolean(KEY_TRANSLATE_SHOW_STATUS_PILL, true);
+    }
+
+    public static void putTranslateShowStatusPill(boolean value) {
+        putBoolean(KEY_TRANSLATE_SHOW_STATUS_PILL, value);
     }
 }
