@@ -111,6 +111,11 @@ def _resolve_font_path() -> Optional[str]:
     return None
 
 
+def _log(msg: str) -> None:
+    stamp = time.strftime("%H:%M:%S")
+    print(f"[{stamp}] {msg}", flush=True)
+
+
 def _strip_thinking(text: str) -> str:
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL)
     return text.strip()
@@ -477,11 +482,11 @@ class MangaTranslatorPipeline:
             grp.translated_text = mapping.get(idx + 1, grp.source_text)
 
         llm_ms = int((time.perf_counter() - t_llm) * 1000)
-        print(f"[Translate] {len(groups)} bubbles in {llm_ms}ms (glossary hits: {len(matched_terms)})")
+        _log(f"[翻译完成] Qwen4 耗时 {llm_ms / 1000.0:.2f}s（{len(groups)} 个气泡，命中术语 {len(matched_terms)} 条），正在嵌字回传...")
         for idx, grp in enumerate(groups):
             src_short = grp.source_text.replace("\n", " ")[:48]
             zh_short = grp.translated_text.replace("\n", " ")[:48]
-            print(f"  [#{idx + 1}] {src_short} => {zh_short}")
+            print(f"  [#{idx + 1}] {src_short} => {zh_short}", flush=True)
 
     def render_translations(self, img_bgr: np.ndarray, groups: List[BubbleGroup]) -> np.ndarray:
         if not groups:
@@ -641,6 +646,9 @@ class MangaTranslatorPipeline:
         self, image_bytes: bytes, source_lang: str = "auto", target_lang: str = "zh-CN"
     ) -> Tuple[bytes, int, int]:
         t0 = time.perf_counter()
+        size_kb = max(1, len(image_bytes) // 1024)
+        _log(f"[收到请求] 图片 {size_kb} KB，正在检测气泡与 OCR 识图...")
+
         arr = np.frombuffer(image_bytes, dtype=np.uint8)
         img_bgr = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if img_bgr is None:
@@ -651,7 +659,9 @@ class MangaTranslatorPipeline:
             ok, encoded = cv2.imencode(".jpg", img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
             if not ok:
                 raise RuntimeError("Failed to encode image")
-            return encoded.tobytes(), 0, int((time.perf_counter() - t0) * 1000)
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            _log(f"[无需翻译] 未检测到气泡 ({elapsed_ms / 1000.0:.2f}s)，直接返回原图。")
+            return encoded.tobytes(), 0, elapsed_ms
 
         img_rgb = Image.fromarray(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB))
         active_groups = self.extract_text(img_rgb, groups, source_lang)
@@ -659,7 +669,12 @@ class MangaTranslatorPipeline:
             ok, encoded = cv2.imencode(".jpg", img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
             if not ok:
                 raise RuntimeError("Failed to encode image")
-            return encoded.tobytes(), 0, int((time.perf_counter() - t0) * 1000)
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            _log(f"[无需翻译] 未提取到有效对白 ({elapsed_ms / 1000.0:.2f}s)，直接返回原图。")
+            return encoded.tobytes(), 0, elapsed_ms
+
+        ocr_sec = time.perf_counter() - t0
+        _log(f"[OCR完成] 提取 {len(active_groups)} 个气泡 ({ocr_sec:.2f}s)，正在发送给 Qwen4 翻译...")
 
         self.translate_with_llm(active_groups, source_lang, target_lang)
         rendered = self.render_translations(img_bgr, active_groups)
@@ -668,4 +683,5 @@ class MangaTranslatorPipeline:
         if not ok:
             raise RuntimeError("Failed to encode translated JPEG")
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        _log(f"[全部完成] 共 {len(active_groups)} 个气泡，总耗时 {elapsed_ms / 1000.0:.2f}s，已回传手机。")
         return encoded.tobytes(), len(active_groups), elapsed_ms

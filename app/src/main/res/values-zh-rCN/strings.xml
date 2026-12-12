@@ -1066,6 +1066,12 @@
     <string name="gallery_translate_batch_done_with_error">批量翻译完成：成功 %1$d 页，失败 %2$d 页（%3$s）</string>
     <string name="gallery_translate_batch_cancelled">已取消批量翻译：已保存 %1$d 页</string>
     <string name="gallery_translate_cache_cleared">已清除 %d 页译图缓存</string>
+    <string name="gallery_translate_settings_with_host">设置 WiFi 翻译服务器 (%s)</string>
+    <string name="gallery_translate_status_waiting">等待第 %1$d 页原图… (%2$ds)</string>
+    <string name="gallery_translate_status_translating">正在翻译第 %1$d 页… (%2$ds)</string>
+    <string name="gallery_translate_status_prefetching">后台预译第 %1$d 页… (%2$ds)</string>
+    <string name="gallery_translate_status_done">第 %1$d 页已译 (%2$s)</string>
+    <string name="gallery_translate_status_batch">批量翻译第 %1$d 页 (%2$d/%3$d · %4$ds)</string>
     <string name="gallery_translate_badge"> [译]</string>
 
 </resources>

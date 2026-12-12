@@ -176,6 +176,8 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
     @Nullable
     private ImageView mTranslateBtn;
     @Nullable
+    private TextView mTranslateStatusPill;
+    @Nullable
     private TextView mLeftText;
     @Nullable
     private TextView mRightText;
@@ -444,6 +446,10 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         mSeekBarPanel = ViewUtils.$$(this, R.id.seek_bar_panel);
         mAutoTransferPanel = (ImageView) ViewUtils.$$(this, R.id.auto_transfer);
         mTranslateBtn = (ImageView) ViewUtils.$$(this, R.id.translate_page_btn);
+        mTranslateStatusPill = (TextView) ViewUtils.$$(this, R.id.translate_status_pill);
+        if (mTranslateController != null) {
+            mTranslateController.attachStatusView(mTranslateStatusPill);
+        }
         mLeftText = (TextView) ViewUtils.$$(mSeekBarPanel, R.id.left);
         mRightText = (TextView) ViewUtils.$$(mSeekBarPanel, R.id.right);
         mSeekBar = (ReversibleSeekBar) ViewUtils.$$(mSeekBarPanel, R.id.seek_bar);
@@ -576,6 +582,7 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         mSeekBarPanel = null;
         mAutoTransferPanel = null;
         mTranslateBtn = null;
+        mTranslateStatusPill = null;
         mLeftText = null;
         mRightText = null;
         mSeekBar = null;
