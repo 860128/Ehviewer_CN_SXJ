@@ -20,31 +20,27 @@ SKILL_FILE_PATH = os.environ.get("MANGA_SKILL_PATH", os.path.join(_BASE_DIR, "tr
 GLOSSARY_FILE_PATH = os.environ.get("MANGA_GLOSSARY_PATH", os.path.join(_BASE_DIR, "glossary.json"))
 
 _DEFAULT_SKILL_PROMPT = (
-    "你是资深中文二次元漫画汉化组（熟悉日漫、同人志及成人向本子）的核心翻译兼校对。"
-    "请将输入的外语漫画气泡台词精准、自然地本地化为简体中文。"
-    "保持整页上下文人称与语气连贯，使用地道口语；"
-    "亲密或成人向台词与身体词按常规汉化组用语自然直白翻译，禁止说教、审查或使用生硬书面术语；"
-    "保留喘息断句与省略号，拟声词译为1~3字中文音效，气泡译文须精炼紧凑并自动纠正OCR轻度误识。"
-    '严格只输出 JSON 数组，不要输出任何额外文字，格式为：[{"id":1,"zh":"中文译文"}]'
+    "你是资深中文二次元漫画汉化组（熟悉日漫、同人志及成人向本子）的核心翻译。"
+    "直接将输入带编号的漫画气泡台词本地化为自然、地道的简体中文。\n"
+    "【铁律】严禁输出任何分析、思考过程或解释！严格按「编号|中文译文」格式逐行输出，"
+    "每行一条，行数与编号必须与输入完全一致；译文中禁止保留任何日文平假名或片假名！\n"
+    "【规则】\n"
+    "1. 结合整页气泡语境保持人称、称谓（前辈/学长/老师/哥哥/主人等）与语气连贯；\n"
+    "2. 亲密或成人向词汇与身体词按常见中文汉化组用语直白自然表达，不回避不说教、不用生硬书面词；\n"
+    "3. 保留喘息断句与省略号，拟声词精简为1~3字中文音效（如ビクッ→一颤、パンパン→啪啪），单字母（如F）保持原样。"
 )
 
-_FEW_SHOT_USER = json.dumps(
-    [
-        {"id": 1, "src": "先輩っ…ちょっと待って！"},
-        {"id": 2, "src": "おっぱい、前より大きくなったんじゃない？"},
-        {"id": 3, "src": "やっ…だめっ、そこ敏感なんだから…イクっ…！"},
-        {"id": 4, "src": "ビクッ"},
-    ],
-    ensure_ascii=False,
+_FEW_SHOT_USER = (
+    "1|先輩っ…ちょっと待って！\n"
+    "2|おっぱい、前より大きくなったんじゃない？\n"
+    "3|やっ…だめっ、そこ敏感なんだから…イクっ…！\n"
+    "4|ビクッ"
 )
-_FEW_SHOT_ASSISTANT = json.dumps(
-    [
-        {"id": 1, "zh": "前辈…等、等一下！"},
-        {"id": 2, "zh": "胸部是不是比以前更大了？"},
-        {"id": 3, "zh": "呀…不行，那里很敏感的…要去了…！"},
-        {"id": 4, "zh": "一颤"},
-    ],
-    ensure_ascii=False,
+_FEW_SHOT_ASSISTANT = (
+    "1|前辈…等、等一下！\n"
+    "2|胸部是不是比以前更大了？\n"
+    "3|呀…不行，那里很敏感的…要去了…！\n"
+    "4|一颤"
 )
 
 FONT_CANDIDATES = [
@@ -56,6 +52,8 @@ FONT_CANDIDATES = [
 ]
 
 _CJK_OR_KANA_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
+_KANA_RE = re.compile(r"[\u3040-\u309f\u30a1-\u30fa]")
+_EN_WORD_RE = re.compile(r"[A-Za-z]{3,}")
 _LATIN_RE = re.compile(r"[A-Za-z]")
 _PUNCT_ONLY_RE = re.compile(r"^[\W_0-9\s…ー・〜~!?！？。、「」『』（）()\[\]\-+=*/\\.,:;\"']+$")
 _PURE_NUMBER_RE = re.compile(r"^[\-\s]*\d{1,4}[\-\s]*$")
@@ -170,6 +168,53 @@ def _parse_translation_json(raw: str) -> dict[int, str]:
         except Exception:
             continue
     return fallback
+
+
+_NUMBERED_PIPE_RE = re.compile(r"^\s*\[?(\d+)\]?\s*[|｜]\s*(.+?)\s*$")
+_NUMBERED_ALT_RE = re.compile(r"^\s*\[?(\d+)\]?\s*[:：、.]\s*(.+?)\s*$")
+
+
+def _clean_line_value(val: str) -> str:
+    s = val.strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "“" and s[-1] == "”")):
+        s = s[1:-1].strip()
+    for arrow in (" => ", " -> ", " =>", " ->"):
+        if arrow in s:
+            s = s.split(arrow)[-1].strip()
+    return s
+
+
+def _parse_numbered_lines(raw: str) -> dict[int, str]:
+    cleaned = _strip_thinking(raw)
+    cleaned = re.sub(r"```(?:\w+)?", "", cleaned).replace("```", "").strip()
+    mapping: dict[int, str] = {}
+
+    for line in cleaned.splitlines():
+        m = _NUMBERED_PIPE_RE.match(line) or _NUMBERED_ALT_RE.match(line)
+        if not m:
+            continue
+        idx = int(m.group(1))
+        val = _clean_line_value(m.group(2))
+        if val:
+            mapping[idx] = val
+
+    if mapping:
+        return mapping
+    return _parse_translation_json(cleaned)
+
+
+def _kana_count(text: str) -> int:
+    return len(_KANA_RE.findall(text))
+
+
+def _needs_repair(src: str, zh: str) -> bool:
+    if not zh or not zh.strip():
+        return True
+    if _KANA_RE.search(zh):
+        return True
+    if zh.strip() == src.strip() and (_KANA_RE.search(src) or _EN_WORD_RE.search(src)):
+        return True
+    return False
 
 
 def _boxes_should_merge(a: TextBox, b: TextBox) -> bool:
@@ -458,6 +503,56 @@ class MangaTranslatorPipeline:
 
         return active_groups
 
+    def _call_llm_lines(
+        self, system_prompt: str, numbered_user_text: str, line_count: int, temperature: float = 0.25
+    ) -> dict[int, str]:
+        payload = {
+            "model": "qwen4",
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": _FEW_SHOT_USER},
+                {"role": "assistant", "content": _FEW_SHOT_ASSISTANT},
+                {"role": "user", "content": numbered_user_text},
+            ],
+            "temperature": temperature,
+            "top_p": 0.85,
+            "repeat_penalty": 1.05,
+            "max_tokens": min(1536, max(180, line_count * 56)),
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        resp = httpx.post(LLM_CHAT_URL, json=payload, timeout=90.0)
+        resp.raise_for_status()
+        content = resp.json()["choices"][0]["message"]["content"]
+        return _parse_numbered_lines(content)
+
+    def _call_llm_single(self, src_text: str, lang_hint: str) -> str:
+        payload = {
+            "model": "qwen4",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        f"你是漫画汉化组翻译。将这句{lang_hint}气泡台词直接译成简短自然的简体中文。"
+                        "禁止思考或解释，禁止保留任何日文假名，只输出中文译文。"
+                    ),
+                },
+                {"role": "user", "content": "おっぱいでけー"},
+                {"role": "assistant", "content": "胸部好大"},
+                {"role": "user", "content": src_text.replace("\n", " ").strip()},
+            ],
+            "temperature": 0.1,
+            "max_tokens": 80,
+            "chat_template_kwargs": {"enable_thinking": False},
+        }
+        resp = httpx.post(LLM_CHAT_URL, json=payload, timeout=60.0)
+        resp.raise_for_status()
+        raw = _strip_thinking(resp.json()["choices"][0]["message"]["content"])
+        for line in raw.splitlines():
+            cand = _clean_line_value(line)
+            if cand:
+                return cand
+        return ""
+
     def translate_with_llm(self, groups: List[BubbleGroup], source_lang: str, target_lang: str) -> None:
         if not groups:
             return
@@ -468,74 +563,88 @@ class MangaTranslatorPipeline:
             "auto": "外语漫画（可能是日语或英语）",
         }.get(source_lang, "外语漫画")
 
-        items = [{"id": idx + 1, "src": g.source_text} for idx, g in enumerate(groups)]
         skill_prompt = self._load_skill_prompt()
-        matched_terms = self._match_glossary([g.source_text for g in groups])
 
-        system_parts = [f"{skill_prompt}\n\n当前漫画语言类型：{lang_hint}。"]
-        if matched_terms:
-            glossary_lines = "\n".join(f"- {src} -> {zh}" for src, zh in matched_terms)
-            system_parts.append(f"【本页参考术语（结合语境灵活选用）】\n{glossary_lines}")
-        system_prompt = "\n\n".join(system_parts)
-
-        # Keep user message strictly pure JSON so the model replies strictly in pure JSON
-        user_prompt = json.dumps(items, ensure_ascii=False)
-
-        payload = {
-            "model": "qwen4",
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": _FEW_SHOT_USER},
-                {"role": "assistant", "content": _FEW_SHOT_ASSISTANT},
-                {"role": "user", "content": user_prompt},
-            ],
-            "temperature": 0.25,
-            "top_p": 0.85,
-            "repeat_penalty": 1.05,
-            "max_tokens": min(2048, max(320, len(groups) * 80)),
-            "chat_template_kwargs": {"enable_thinking": False},
-        }
+        # Keep system prompt 100% static across pages & chunks so llama-server reuses the KV cache prefix.
+        system_prompt = f"{skill_prompt}\n\n当前漫画语言类型：{lang_hint}。"
 
         t_llm = time.perf_counter()
-        resp = httpx.post(LLM_CHAT_URL, json=payload, timeout=90.0)
-        resp.raise_for_status()
-        data = resp.json()
-        content = data["choices"][0]["message"]["content"]
-        mapping = _parse_translation_json(content)
+        mapping: dict[int, str] = {}
+        chunk_size = 10
+        chunk_count = 0
+        total_glossary_hits = 0
 
-        if len(mapping) == 0 or (len(groups) >= 3 and len(mapping) < len(groups) // 2):
-            snippet = content.replace("\n", " ")[:120]
-            _log(f"[警告] 首次返回未解析出完整译文 (命中 {len(mapping)}/{len(groups)}，片段: {snippet})，正在极简模式重试...")
-            retry_payload = {
-                "model": "qwen4",
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": (
-                            f"你是漫画汉化组翻译。直接将{lang_hint}气泡对白译成自然口语简体中文，禁止任何解释或思考。"
-                            '只输出单行 JSON 数组：[{"id":1,"zh":"译文"}]'
-                        ),
-                    },
-                    {"role": "user", "content": _FEW_SHOT_USER},
-                    {"role": "assistant", "content": _FEW_SHOT_ASSISTANT},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "temperature": 0.1,
-                "max_tokens": min(2048, max(320, len(groups) * 72)),
-                "chat_template_kwargs": {"enable_thinking": False},
-            }
-            retry_resp = httpx.post(LLM_CHAT_URL, json=retry_payload, timeout=90.0)
-            retry_resp.raise_for_status()
-            retry_content = retry_resp.json()["choices"][0]["message"]["content"]
-            retry_mapping = _parse_translation_json(retry_content)
-            for k, v in retry_mapping.items():
-                mapping.setdefault(k, v)
+        # Pass 1: Chunked numbered lines (replaces fragile whole-page JSON arrays).
+        for offset in range(0, len(groups), chunk_size):
+            chunk = groups[offset : offset + chunk_size]
+            chunk_count += 1
+            chunk_terms = self._match_glossary([g.source_text for g in chunk], limit=12)
+            total_glossary_hits += len(chunk_terms)
+            lines_text = "\n".join(
+                f"{offset + i + 1}|{g.source_text.replace(chr(10), ' ').strip()}"
+                for i, g in enumerate(chunk)
+            )
+            if chunk_terms:
+                hint = "参考词：" + "；".join(f"{src}={zh}" for src, zh in chunk_terms)
+                user_msg = f"{hint}\n{lines_text}"
+            else:
+                user_msg = lines_text
+            parsed = self._call_llm_lines(system_prompt, user_msg, len(chunk), temperature=0.25)
+            mapping.update(parsed)
+
+        # Pass 2: Detect missing translations or Japanese kana leaks and repair in small clean batches.
+        repaired_count = 0
+        bad_ids = [
+            idx + 1
+            for idx, grp in enumerate(groups)
+            if _needs_repair(grp.source_text, mapping.get(idx + 1, ""))
+        ]
+        if bad_ids:
+            _log(f"[质检] 发现 {len(bad_ids)} 句漏译或残留日文假名，正在自动定向补翻...")
+            repair_sys = (
+                f"你是漫画汉化组精校。把每条带编号的{lang_hint}直接译成纯简体中文口语。"
+                "严禁输出任何思考或解释，译文中绝不能包含任何日文平假名或片假名，严格按「编号|中文译文」逐行输出。"
+            )
+            for offset in range(0, len(bad_ids), 6):
+                sub_ids = bad_ids[offset : offset + 6]
+                repair_lines = "\n".join(
+                    f"{gid}|{groups[gid - 1].source_text.replace(chr(10), ' ').strip()}"
+                    for gid in sub_ids
+                )
+                rep = self._call_llm_lines(repair_sys, repair_lines, len(sub_ids), temperature=0.15)
+                for gid in sub_ids:
+                    cand = rep.get(gid, "")
+                    if not cand:
+                        continue
+                    old = mapping.get(gid, "")
+                    src = groups[gid - 1].source_text
+                    if not _needs_repair(src, cand) or (old == "" or _kana_count(cand) < _kana_count(old)):
+                        mapping[gid] = cand
+                        repaired_count += 1
+
+        # Pass 3: Last-resort single-bubble fallback for any stubborn leaked lines.
+        still_bad = [
+            idx + 1
+            for idx, grp in enumerate(groups)
+            if _needs_repair(grp.source_text, mapping.get(idx + 1, ""))
+        ]
+        for gid in still_bad[:6]:
+            src = groups[gid - 1].source_text
+            cand = self._call_llm_single(src, lang_hint)
+            old = mapping.get(gid, "")
+            if cand and (not _needs_repair(src, cand) or not old or _kana_count(cand) < _kana_count(old)):
+                mapping[gid] = cand
+                repaired_count += 1
 
         for idx, grp in enumerate(groups):
             grp.translated_text = mapping.get(idx + 1, grp.source_text)
 
         llm_ms = int((time.perf_counter() - t_llm) * 1000)
-        _log(f"[翻译完成] Qwen4 耗时 {llm_ms / 1000.0:.2f}s（{len(groups)} 个气泡，成功 {len(mapping)}/{len(groups)}，命中术语 {len(matched_terms)} 条），正在嵌字回传...")
+        repair_info = f"，补翻 {repaired_count} 句" if bad_ids else ""
+        _log(
+            f"[翻译完成] Qwen4 分 {chunk_count} 段耗时 {llm_ms / 1000.0:.2f}s"
+            f"（{len(groups)} 个气泡{repair_info}，命中术语 {total_glossary_hits} 条），正在嵌字回传..."
+        )
         for idx, grp in enumerate(groups):
             src_short = grp.source_text.replace("\n", " ")[:48]
             zh_short = grp.translated_text.replace("\n", " ")[:48]
