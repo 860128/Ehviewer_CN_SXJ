@@ -22,9 +22,10 @@ import com.hippo.util.IoThreadPoolExecutor
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 阅读器内 WiFi 漫画翻译交互控制器：支持单页翻译、原文/译文切换、批量翻译与服务器设置。
+ * 阅读器内 WiFi 漫画翻译交互控制器：支持单页翻译、翻页自动续译 + 下一页预译、原文/译文切换、批量翻译与服务器设置。
  */
 class GalleryTranslateController(
     private val activity: Activity,
@@ -37,18 +38,58 @@ class GalleryTranslateController(
     private val singleInFlight = AtomicBoolean(false)
     private val batchRunning = AtomicBoolean(false)
     private var batchCancelled = AtomicBoolean(false)
+    private val destroyed = AtomicBoolean(false)
+
+    @Volatile
+    private var autoTranslateEnabled = false
+
+    @Volatile
+    private var totalPagesCount = 0
+
+    private val currentVisiblePage = AtomicInteger(-1)
+    private val pendingAutoPage = AtomicInteger(-1)
 
     private var activeMenuDialog: AlertDialog? = null
     private var activeSettingsDialog: AlertDialog? = null
     private var activeProgressDialog: ProgressDialog? = null
 
+    fun updateTotalPages(totalPages: Int) {
+        if (totalPages > 0) {
+            totalPagesCount = totalPages
+        }
+    }
+
+    fun onPageChanged(page: Int, totalPages: Int) {
+        if (page >= 0) {
+            currentVisiblePage.set(page)
+        }
+        if (totalPages > 0) {
+            totalPagesCount = totalPages
+        }
+        if (!autoTranslateEnabled || !provider.isShowTranslated || batchRunning.get() || destroyed.get() || page < 0) {
+            return
+        }
+        if (store.hasTranslatedPage(provider.galleryKey, page)) {
+            val next = page + 1
+            if (totalPagesCount > 0 && next < totalPagesCount && !store.hasTranslatedPage(provider.galleryKey, next)) {
+                translateSinglePage(next, forceRetranslate = false, isPrefetch = true)
+            }
+            return
+        }
+        translateSinglePage(page, forceRetranslate = false, isPrefetch = false)
+    }
+
     fun onTranslateButtonClick(currentPage: Int) {
         if (currentPage < 0) {
             return
         }
+        currentVisiblePage.set(currentPage)
         val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
         if (store.hasTranslatedPage(provider.galleryKey, currentPage)) {
             val nextShow = !provider.isShowTranslated
+            if (!nextShow) {
+                autoTranslateEnabled = false
+            }
             provider.setShowTranslated(nextShow)
             Settings.putTranslateShowByDefault(nextShow)
             onStateChanged.run()
@@ -61,16 +102,25 @@ class GalleryTranslateController(
         }
         if (serverUrl.isEmpty()) {
             showSettingsDialog {
-                translateSinglePage(currentPage, forceRetranslate = false)
+                autoTranslateEnabled = true
+                translateSinglePage(currentPage, forceRetranslate = false, isPrefetch = false)
             }
             return
         }
-        translateSinglePage(currentPage, forceRetranslate = false)
+        autoTranslateEnabled = true
+        translateSinglePage(currentPage, forceRetranslate = false, isPrefetch = false)
     }
 
     fun showTranslateMenu(currentPage: Int, totalPages: Int) {
         if (!isActivityValid()) {
             return
+        }
+        val effectiveTotal = if (totalPages > 0) totalPages else provider.size()
+        if (currentPage >= 0) {
+            currentVisiblePage.set(currentPage)
+        }
+        if (effectiveTotal > 0) {
+            totalPagesCount = effectiveTotal
         }
         activeMenuDialog?.dismiss()
         val hasCurrentCached = currentPage >= 0 && store.hasTranslatedPage(provider.galleryKey, currentPage)
@@ -79,6 +129,9 @@ class GalleryTranslateController(
         val items = arrayOf<CharSequence>(
             activity.getString(
                 if (hasCurrentCached) R.string.gallery_translate_retranslate_page else R.string.gallery_translate_current_page
+            ),
+            activity.getString(
+                if (autoTranslateEnabled) R.string.gallery_translate_auto_on else R.string.gallery_translate_auto_off
             ),
             activity.getString(
                 if (provider.isShowTranslated) R.string.gallery_translate_show_original else R.string.gallery_translate_show_translated
@@ -92,9 +145,29 @@ class GalleryTranslateController(
             .setTitle(R.string.gallery_translate_menu_title)
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> translateSinglePage(currentPage, forceRetranslate = hasCurrentCached)
+                    0 -> translateSinglePage(currentPage, forceRetranslate = hasCurrentCached, isPrefetch = false)
                     1 -> {
+                        val nextAuto = !autoTranslateEnabled
+                        if (nextAuto) {
+                            val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
+                            if (serverUrl.isEmpty()) {
+                                showSettingsDialog {
+                                    enableAutoTranslate(currentPage, effectiveTotal)
+                                }
+                            } else {
+                                enableAutoTranslate(currentPage, effectiveTotal)
+                            }
+                        } else {
+                            autoTranslateEnabled = false
+                            pendingAutoPage.set(-1)
+                            Toast.makeText(activity, R.string.gallery_translate_auto_disabled_toast, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    2 -> {
                         val nextShow = !provider.isShowTranslated
+                        if (!nextShow) {
+                            autoTranslateEnabled = false
+                        }
                         provider.setShowTranslated(nextShow)
                         Settings.putTranslateShowByDefault(nextShow)
                         onStateChanged.run()
@@ -104,8 +177,8 @@ class GalleryTranslateController(
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    2 -> batchTranslate(currentPage.coerceAtLeast(0), totalPages)
-                    3 -> {
+                    3 -> batchTranslate(currentPage.coerceAtLeast(0), effectiveTotal)
+                    4 -> {
                         val removed = store.clearGallery(provider.galleryKey)
                         provider.clearCache()
                         provider.notifyDataChanged()
@@ -116,50 +189,86 @@ class GalleryTranslateController(
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    4 -> showSettingsDialog(null)
+                    5 -> showSettingsDialog(null)
                 }
             }
             .show()
     }
 
+    private fun enableAutoTranslate(currentPage: Int, effectiveTotal: Int) {
+        autoTranslateEnabled = true
+        if (!provider.isShowTranslated) {
+            provider.setShowTranslated(true)
+            Settings.putTranslateShowByDefault(true)
+            onStateChanged.run()
+        }
+        Toast.makeText(activity, R.string.gallery_translate_auto_enabled_toast, Toast.LENGTH_SHORT).show()
+        onPageChanged(currentPage, effectiveTotal)
+    }
+
     fun translateSinglePage(page: Int, forceRetranslate: Boolean) {
-        if (page < 0) {
+        translateSinglePage(page, forceRetranslate, isPrefetch = false)
+    }
+
+    fun translateSinglePage(page: Int, forceRetranslate: Boolean, isPrefetch: Boolean) {
+        if (destroyed.get() || page < 0) {
             return
         }
         val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
         if (serverUrl.isEmpty()) {
-            showSettingsDialog {
-                translateSinglePage(page, forceRetranslate)
+            if (!isPrefetch) {
+                showSettingsDialog {
+                    translateSinglePage(page, forceRetranslate, false)
+                }
             }
             return
         }
         if (!forceRetranslate && store.hasTranslatedPage(provider.galleryKey, page)) {
-            if (!provider.isShowTranslated) {
+            if (!provider.isShowTranslated && !isPrefetch) {
                 provider.setShowTranslated(true)
                 Settings.putTranslateShowByDefault(true)
             }
-            provider.notifyPageTranslated(page)
-            onStateChanged.run()
+            if (!isPrefetch) {
+                provider.notifyPageTranslated(page)
+                onStateChanged.run()
+                val next = page + 1
+                if (autoTranslateEnabled && totalPagesCount > 0 && next < totalPagesCount && !store.hasTranslatedPage(provider.galleryKey, next)) {
+                    translateSinglePage(next, forceRetranslate = false, isPrefetch = true)
+                }
+            }
             return
         }
         if (!singleInFlight.compareAndSet(false, true)) {
+            if (!isPrefetch) {
+                pendingAutoPage.set(page)
+            }
             return
         }
 
-        Toast.makeText(
-            activity,
-            activity.getString(R.string.gallery_translate_translating_page, page + 1),
-            Toast.LENGTH_SHORT
-        ).show()
+        if (!isPrefetch) {
+            Toast.makeText(
+                activity,
+                activity.getString(R.string.gallery_translate_translating_page, page + 1),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
 
         val sourceLang = Settings.getTranslateSourceLang()
         IoThreadPoolExecutor.instance.execute {
             val tempFile = File(activity.cacheDir, "tr_src_${System.nanoTime()}_$page.jpg")
             try {
-                if (!provider.saveOriginalPage(page, tempFile) || !tempFile.isFile || tempFile.length() <= 0L) {
-                    runOnUi {
-                        if (isActivityValid()) {
-                            Toast.makeText(activity, R.string.gallery_translate_page_not_ready, Toast.LENGTH_SHORT).show()
+                val ready = provider.saveOriginalPageWaitReady(
+                    page,
+                    tempFile,
+                    timeoutMs = 12_000L
+                ) { destroyed.get() || batchRunning.get() }
+                if (!ready || !tempFile.isFile || tempFile.length() <= 0L) {
+                    if (!isPrefetch) {
+                        autoTranslateEnabled = false
+                        runOnUi {
+                            if (isActivityValid()) {
+                                Toast.makeText(activity, R.string.gallery_translate_page_not_ready, Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                     return@execute
@@ -172,28 +281,33 @@ class GalleryTranslateController(
                     if (!isActivityValid()) {
                         return@runOnUi
                     }
-                    if (!provider.isShowTranslated) {
+                    if (!provider.isShowTranslated && !isPrefetch) {
                         provider.setShowTranslated(true)
                         Settings.putTranslateShowByDefault(true)
                     }
                     provider.notifyPageTranslated(page)
                     onStateChanged.run()
 
-                    val msg = if (response.translatedBlocks > 0) {
-                        val sec = String.format(Locale.US, "%.1fs", response.elapsedMs / 1000.0)
-                        activity.getString(R.string.gallery_translate_page_done, page + 1, response.translatedBlocks, sec)
-                    } else {
-                        activity.getString(R.string.gallery_translate_page_no_text, page + 1)
+                    if (!isPrefetch) {
+                        val msg = if (response.translatedBlocks > 0) {
+                            val sec = String.format(Locale.US, "%.1fs", response.elapsedMs / 1000.0)
+                            activity.getString(R.string.gallery_translate_page_done, page + 1, response.translatedBlocks, sec)
+                        } else {
+                            activity.getString(R.string.gallery_translate_page_no_text, page + 1)
+                        }
+                        Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
                     }
-                    Toast.makeText(activity, msg, Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Throwable) {
                 ExceptionUtils.throwIfFatal(e)
+                autoTranslateEnabled = false
+                val errText = e.message ?: e.javaClass.simpleName
                 runOnUi {
                     if (isActivityValid()) {
+                        val resId = if (isPrefetch) R.string.gallery_translate_auto_paused else R.string.gallery_translate_failed
                         Toast.makeText(
                             activity,
-                            activity.getString(R.string.gallery_translate_failed, e.message ?: e.javaClass.simpleName),
+                            activity.getString(resId, errText),
                             Toast.LENGTH_LONG
                         ).show()
                     }
@@ -201,18 +315,47 @@ class GalleryTranslateController(
             } finally {
                 tempFile.delete()
                 singleInFlight.set(false)
+                if (!destroyed.get() && !batchRunning.get() && autoTranslateEnabled && provider.isShowTranslated) {
+                    val nextWanted = pendingAutoPage.getAndSet(-1)
+                    if (nextWanted >= 0 && !store.hasTranslatedPage(provider.galleryKey, nextWanted)) {
+                        runOnUi {
+                            if (isActivityValid()) {
+                                translateSinglePage(nextWanted, forceRetranslate = false, isPrefetch = false)
+                            }
+                        }
+                    } else if (!isPrefetch) {
+                        val cur = currentVisiblePage.get().let { if (it >= 0) it else page }
+                        if (cur != page && !store.hasTranslatedPage(provider.galleryKey, cur)) {
+                            runOnUi {
+                                if (isActivityValid()) {
+                                    translateSinglePage(cur, forceRetranslate = false, isPrefetch = false)
+                                }
+                            }
+                        } else {
+                            val nextPrefetch = cur + 1
+                            if (totalPagesCount > 0 && nextPrefetch < totalPagesCount && !store.hasTranslatedPage(provider.galleryKey, nextPrefetch)) {
+                                runOnUi {
+                                    if (isActivityValid()) {
+                                        translateSinglePage(nextPrefetch, forceRetranslate = false, isPrefetch = true)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
     fun batchTranslate(startPage: Int, totalPages: Int) {
-        if (totalPages <= 0) {
+        val effectiveTotal = if (totalPages > 0) totalPages else provider.size()
+        if (effectiveTotal <= 0) {
             return
         }
         val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
         if (serverUrl.isEmpty()) {
             showSettingsDialog {
-                batchTranslate(startPage, totalPages)
+                batchTranslate(startPage, effectiveTotal)
             }
             return
         }
@@ -221,10 +364,10 @@ class GalleryTranslateController(
             return
         }
 
-        val from = startPage.coerceIn(0, totalPages - 1)
+        val from = startPage.coerceIn(0, effectiveTotal - 1)
         val pendingPages = ArrayList<Int>()
         var skippedCached = 0
-        for (p in from until totalPages) {
+        for (p in from until effectiveTotal) {
             if (store.hasTranslatedPage(provider.galleryKey, p)) {
                 skippedCached++
             } else {
@@ -243,9 +386,18 @@ class GalleryTranslateController(
         val cancelFlag = AtomicBoolean(false)
         batchCancelled = cancelFlag
 
+        val firstPage = pendingPages[0]
         val progressDialog = ProgressDialog(activity).apply {
             setTitle(R.string.gallery_translate_batch_title)
-            setMessage(activity.getString(R.string.gallery_translate_batch_progress, 0, pendingPages.size, skippedCached))
+            setMessage(
+                activity.getString(
+                    R.string.gallery_translate_batch_translating,
+                    firstPage + 1,
+                    0,
+                    pendingPages.size,
+                    skippedCached
+                )
+            )
             setProgressStyle(ProgressDialog.STYLE_HORIZONTAL)
             setIndeterminate(false)
             setMax(pendingPages.size)
@@ -262,35 +414,65 @@ class GalleryTranslateController(
         IoThreadPoolExecutor.instance.execute {
             var doneCount = 0
             var failCount = 0
+            var firstError: String? = null
             try {
                 for ((idx, page) in pendingPages.withIndex()) {
-                    if (cancelFlag.get()) {
+                    if (cancelFlag.get() || destroyed.get()) {
                         break
                     }
-                    val tempFile = File(activity.cacheDir, "tr_batch_${System.nanoTime()}_$page.jpg")
-                    try {
-                        if (!provider.saveOriginalPage(page, tempFile) || !tempFile.isFile || tempFile.length() <= 0L) {
-                            failCount++
-                        } else {
-                            val resp = MangaTranslateClient.translateImage(serverUrl, tempFile, sourceLang)
-                            store.saveTranslatedPage(provider.galleryKey, page, resp.imageBytes)
-                            doneCount++
-                            runOnUi {
-                                if (isActivityValid()) {
-                                    if (!provider.isShowTranslated) {
-                                        provider.setShowTranslated(true)
-                                        Settings.putTranslateShowByDefault(true)
+                    runOnUi {
+                        if (isActivityValid() && activeProgressDialog?.isShowing == true) {
+                            activeProgressDialog?.setMessage(
+                                activity.getString(
+                                    R.string.gallery_translate_batch_translating,
+                                    page + 1,
+                                    idx,
+                                    pendingPages.size,
+                                    skippedCached
+                                )
+                            )
+                        }
+                    }
+
+                    if (store.hasTranslatedPage(provider.galleryKey, page)) {
+                        doneCount++
+                    } else {
+                        val tempFile = File(activity.cacheDir, "tr_batch_${System.nanoTime()}_$page.jpg")
+                        try {
+                            val ready = provider.saveOriginalPageWaitReady(
+                                page,
+                                tempFile,
+                                timeoutMs = 25_000L
+                            ) { cancelFlag.get() || destroyed.get() }
+                            if (!ready || !tempFile.isFile || tempFile.length() <= 0L) {
+                                failCount++
+                                if (firstError == null) {
+                                    firstError = "第 ${page + 1} 页原图未就绪"
+                                }
+                            } else {
+                                val resp = MangaTranslateClient.translateImage(serverUrl, tempFile, sourceLang)
+                                store.saveTranslatedPage(provider.galleryKey, page, resp.imageBytes)
+                                doneCount++
+                                runOnUi {
+                                    if (isActivityValid()) {
+                                        if (!provider.isShowTranslated) {
+                                            provider.setShowTranslated(true)
+                                            Settings.putTranslateShowByDefault(true)
+                                        }
+                                        provider.notifyPageTranslated(page)
+                                        onStateChanged.run()
                                     }
-                                    provider.notifyPageTranslated(page)
-                                    onStateChanged.run()
                                 }
                             }
+                        } catch (e: Throwable) {
+                            ExceptionUtils.throwIfFatal(e)
+                            failCount++
+                            if (firstError == null) {
+                                firstError = e.message ?: e.javaClass.simpleName
+                            }
+                        } finally {
+                            tempFile.delete()
                         }
-                    } catch (e: Throwable) {
-                        ExceptionUtils.throwIfFatal(e)
-                        failCount++
-                    } finally {
-                        tempFile.delete()
                     }
 
                     val completed = idx + 1
@@ -311,13 +493,19 @@ class GalleryTranslateController(
             } finally {
                 batchRunning.set(false)
                 val wasCancelled = cancelFlag.get()
+                val errSummary = firstError
                 runOnUi {
                     dismissProgressDialog()
                     if (isActivityValid()) {
-                        val summary = if (wasCancelled) {
-                            activity.getString(R.string.gallery_translate_batch_cancelled, doneCount)
-                        } else {
-                            activity.getString(R.string.gallery_translate_batch_done, doneCount, failCount)
+                        val summary = when {
+                            wasCancelled -> activity.getString(R.string.gallery_translate_batch_cancelled, doneCount)
+                            failCount > 0 && errSummary != null -> activity.getString(
+                                R.string.gallery_translate_batch_done_with_error,
+                                doneCount,
+                                failCount,
+                                errSummary
+                            )
+                            else -> activity.getString(R.string.gallery_translate_batch_done, doneCount, failCount)
                         }
                         Toast.makeText(activity, summary, Toast.LENGTH_LONG).show()
                     }
@@ -395,6 +583,9 @@ class GalleryTranslateController(
     }
 
     fun destroy() {
+        destroyed.set(true)
+        autoTranslateEnabled = false
+        pendingAutoPage.set(-1)
         batchCancelled.set(true)
         activeMenuDialog?.dismiss()
         activeMenuDialog = null

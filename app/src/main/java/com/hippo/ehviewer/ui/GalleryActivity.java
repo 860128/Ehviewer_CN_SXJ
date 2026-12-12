@@ -456,7 +456,8 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         });
         mTranslateBtn.setOnLongClickListener(v -> {
             if (mTranslateController != null) {
-                mTranslateController.showTranslateMenu(mCurrentIndex, mSize);
+                int total = mSize > 0 ? mSize : (mGalleryProvider != null ? mGalleryProvider.size() : 0);
+                mTranslateController.showTranslateMenu(mCurrentIndex, total);
                 return true;
             }
             return false;
@@ -465,6 +466,9 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
 
         mSize = mGalleryProvider.size();
         mCurrentIndex = startPage;
+        if (mTranslateController != null) {
+            mTranslateController.updateTotalPages(mSize);
+        }
         if (mGalleryView != null) {
             mLayoutMode = mGalleryView.getLayoutMode();
         }
@@ -1275,7 +1279,8 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
                     break;
                 case 5: // Translation menu
                     if (mTranslateController != null) {
-                        mTranslateController.showTranslateMenu(page, mSize);
+                        int total = mSize > 0 ? mSize : mGalleryProvider.size();
+                        mTranslateController.showTranslateMenu(page, total);
                     }
                     break;
             }
@@ -1517,6 +1522,9 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
                     break;
                 case KEY_SIZE:
                     GalleryActivity.this.mSize = mValue;
+                    if (mTranslateController != null) {
+                        mTranslateController.updateTotalPages(mValue);
+                    }
                     updateSlider();
                     updateProgress();
                     break;
@@ -1525,6 +1533,9 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
                     updateSlider();
                     updateProgress();
                     updateTranslateButtonAppearance();
+                    if (mTranslateController != null) {
+                        mTranslateController.onPageChanged(mValue, mSize);
+                    }
                     break;
                 case KEY_TAP_MENU_AREA:
                     onTapMenuArea();

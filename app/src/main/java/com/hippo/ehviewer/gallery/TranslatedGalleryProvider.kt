@@ -1,5 +1,6 @@
 package com.hippo.ehviewer.gallery
 
+import android.os.SystemClock
 import com.hippo.ehviewer.translate.MangaTranslationStore
 import com.hippo.lib.glgallery.GalleryProvider
 import com.hippo.lib.glview.image.ImageWrapper
@@ -28,6 +29,7 @@ class TranslatedGalleryProvider(
         private set
 
     private val pendingTranslatedIndexes = Collections.synchronizedSet(HashSet<Int>())
+    private val failedOriginalPages = Collections.synchronizedSet(HashSet<Int>())
 
     fun isShowingTranslatedPage(index: Int): Boolean {
         return isShowTranslated && index >= 0 && store.hasTranslatedPage(galleryKey, index)
@@ -56,6 +58,44 @@ class TranslatedGalleryProvider(
         return delegate.save(index, uniFile)
     }
 
+    /**
+     * 读取并导出原图；若是在线本子且该页尚未下载完成，主动触发下载并等待就绪（本地已下载本子会立即返回）。
+     */
+    fun saveOriginalPageWaitReady(
+        index: Int,
+        destFile: File,
+        timeoutMs: Long = 25_000L,
+        isCancelled: () -> Boolean = { false }
+    ): Boolean {
+        if (saveOriginalPage(index, destFile) && destFile.isFile && destFile.length() > 0L) {
+            return true
+        }
+        val ehDelegate = delegate as? EhGalleryProvider ?: return false
+        failedOriginalPages.remove(index)
+        ehDelegate.requestPageDownloadOnly(index)
+
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline && !isCancelled()) {
+            try {
+                Thread.sleep(250L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+            if (isCancelled()) {
+                break
+            }
+            if (saveOriginalPage(index, destFile) && destFile.isFile && destFile.length() > 0L) {
+                return true
+            }
+            if (failedOriginalPages.contains(index)) {
+                return false
+            }
+        }
+        ehDelegate.cancelRequest(index)
+        return false
+    }
+
     override fun start() {
         super.start()
         delegate.setListener(this)
@@ -64,6 +104,7 @@ class TranslatedGalleryProvider(
 
     override fun stop() {
         pendingTranslatedIndexes.clear()
+        failedOriginalPages.clear()
         delegate.setListener(null)
         delegate.stop()
         super.stop()
@@ -224,12 +265,14 @@ class TranslatedGalleryProvider(
     }
 
     override fun onPageSucceed(index: Int, image: ImageWrapper) {
+        failedOriginalPages.remove(index)
         if (!isShowingTranslatedPage(index)) {
             notifyPageSucceed(index, image)
         }
     }
 
     override fun onPageFailed(index: Int, error: String?) {
+        failedOriginalPages.add(index)
         if (!isShowingTranslatedPage(index)) {
             notifyPageFailed(index, error)
         }

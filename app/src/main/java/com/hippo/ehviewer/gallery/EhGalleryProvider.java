@@ -124,6 +124,12 @@ public class EhGalleryProvider extends GalleryProvider2 implements SpiderQueen.O
         }
     }
 
+    public void requestPageDownloadOnly(int index) {
+        if (mSpiderQueen != null) {
+            mSpiderQueen.request(index);
+        }
+    }
+
     @Override
     protected void onForceRequest(int index) {
         if (mSpiderQueen != null) {

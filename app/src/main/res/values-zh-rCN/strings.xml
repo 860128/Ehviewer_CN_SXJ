@@ -1030,6 +1030,11 @@
     <string name="gallery_translate_menu_title">WiFi 漫画翻译</string>
     <string name="gallery_translate_current_page">翻译当前页</string>
     <string name="gallery_translate_retranslate_page">重新翻译当前页</string>
+    <string name="gallery_translate_auto_on">翻页自动翻译：已开启</string>
+    <string name="gallery_translate_auto_off">翻页自动翻译：已关闭</string>
+    <string name="gallery_translate_auto_enabled_toast">已开启翻页自动翻译（翻页自动续译）</string>
+    <string name="gallery_translate_auto_disabled_toast">已关闭翻页自动翻译</string>
+    <string name="gallery_translate_auto_paused">自动翻译已暂停：%s</string>
     <string name="gallery_translate_show_original">切换为原文</string>
     <string name="gallery_translate_show_translated">切换为译文</string>
     <string name="gallery_translate_batch">批量翻译剩余页面</string>
@@ -1054,9 +1059,11 @@
     <string name="gallery_translate_switched_original">已切回原文</string>
     <string name="gallery_translate_switched_translated">已切回译文</string>
     <string name="gallery_translate_batch_title">批量翻译中</string>
+    <string name="gallery_translate_batch_translating">正在翻译第 %1$d 页（已完成 %2$d / %3$d，跳过 %4$d 页）</string>
     <string name="gallery_translate_batch_progress">已完成 %1$d / %2$d 页（跳过已缓存 %3$d 页）</string>
     <string name="gallery_translate_batch_all_cached">剩余页面均已翻译并缓存</string>
     <string name="gallery_translate_batch_done">批量翻译完成：成功 %1$d 页，失败 %2$d 页</string>
+    <string name="gallery_translate_batch_done_with_error">批量翻译完成：成功 %1$d 页，失败 %2$d 页（%3$s）</string>
     <string name="gallery_translate_batch_cancelled">已取消批量翻译：已保存 %1$d 页</string>
     <string name="gallery_translate_cache_cleared">已清除 %d 页译图缓存</string>
     <string name="gallery_translate_badge"> [译]</string>

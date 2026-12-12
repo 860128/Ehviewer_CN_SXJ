@@ -1118,6 +1118,11 @@
     <string name="gallery_translate_menu_title">WiFi Manga Translation</string>
     <string name="gallery_translate_current_page">Translate this page</string>
     <string name="gallery_translate_retranslate_page">Re-translate this page</string>
+    <string name="gallery_translate_auto_on">Auto-translate on page turn: ON</string>
+    <string name="gallery_translate_auto_off">Auto-translate on page turn: OFF</string>
+    <string name="gallery_translate_auto_enabled_toast">Auto-translate enabled for this gallery</string>
+    <string name="gallery_translate_auto_disabled_toast">Auto-translate disabled</string>
+    <string name="gallery_translate_auto_paused">Auto-translate paused: %s</string>
     <string name="gallery_translate_show_original">Show original</string>
     <string name="gallery_translate_show_translated">Show translated</string>
     <string name="gallery_translate_batch">Batch translate remaining pages</string>
@@ -1142,9 +1147,11 @@
     <string name="gallery_translate_switched_original">Switched to original</string>
     <string name="gallery_translate_switched_translated">Switched to translated</string>
     <string name="gallery_translate_batch_title">Batch Translating</string>
+    <string name="gallery_translate_batch_translating">Translating page %1$d (%2$d / %3$d done, %4$d cached)</string>
     <string name="gallery_translate_batch_progress">Translated %1$d / %2$d pages (skipped %3$d cached)</string>
     <string name="gallery_translate_batch_all_cached">All remaining pages are already cached</string>
     <string name="gallery_translate_batch_done">Batch translation finished: %1$d translated, %2$d failed</string>
+    <string name="gallery_translate_batch_done_with_error">Batch done: %1$d succeeded, %2$d failed (%3$s)</string>
     <string name="gallery_translate_batch_cancelled">Batch translation cancelled: %1$d translated</string>
     <string name="gallery_translate_cache_cleared">Cleared %d cached translated pages</string>
     <string name="gallery_translate_badge"> [译]</string>

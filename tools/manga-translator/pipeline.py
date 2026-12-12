@@ -15,6 +15,38 @@ from rapidocr_onnxruntime import RapidOCR
 LLM_CHAT_URL = os.environ.get("QWEN4_CHAT_URL", "http://127.0.0.1:8080/v1/chat/completions")
 LLM_HEALTH_URL = os.environ.get("QWEN4_HEALTH_URL", "http://127.0.0.1:8080/health")
 
+_BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+SKILL_FILE_PATH = os.environ.get("MANGA_SKILL_PATH", os.path.join(_BASE_DIR, "translation_skill.md"))
+GLOSSARY_FILE_PATH = os.environ.get("MANGA_GLOSSARY_PATH", os.path.join(_BASE_DIR, "glossary.json"))
+
+_DEFAULT_SKILL_PROMPT = (
+    "你是资深中文二次元漫画汉化组（熟悉日漫、同人志及成人向本子）的核心翻译兼校对。"
+    "请将输入的外语漫画气泡台词精准、自然地本地化为简体中文。"
+    "保持整页上下文人称与语气连贯，使用地道口语；"
+    "亲密或成人向台词与身体词按常规汉化组用语自然直白翻译，禁止说教、审查或使用生硬书面术语；"
+    "保留喘息断句与省略号，拟声词译为1~3字中文音效，气泡译文须精炼紧凑并自动纠正OCR轻度误识。"
+    '严格只输出 JSON 数组，不要输出任何额外文字，格式为：[{"id":1,"zh":"中文译文"}]'
+)
+
+_FEW_SHOT_USER = json.dumps(
+    [
+        {"id": 1, "src": "先輩っ…ちょっと待って！"},
+        {"id": 2, "src": "おっぱい、前より大きくなったんじゃない？"},
+        {"id": 3, "src": "やっ…だめっ、そこ敏感なんだから…イクっ…！"},
+        {"id": 4, "src": "ビクッ"},
+    ],
+    ensure_ascii=False,
+)
+_FEW_SHOT_ASSISTANT = json.dumps(
+    [
+        {"id": 1, "zh": "前辈…等、等一下！"},
+        {"id": 2, "zh": "胸部是不是比以前更大了？"},
+        {"id": 3, "zh": "呀…不行，那里很敏感的…要去了…！"},
+        {"id": 4, "zh": "一颤"},
+    ],
+    ensure_ascii=False,
+)
+
 FONT_CANDIDATES = [
     r"C:\Windows\Fonts\msyhbd.ttc",
     r"C:\Windows\Fonts\Noto Sans SC Bold (TrueType).otf",
@@ -203,6 +235,63 @@ class MangaTranslatorPipeline:
         self._manga_ocr_failed = False
         self.font_path = _resolve_font_path()
         self._font_cache: dict[int, ImageFont.FreeTypeFont] = {}
+        self._skill_mtime: Optional[float] = None
+        self._skill_prompt_cache: str = _DEFAULT_SKILL_PROMPT
+        self._glossary_mtime: Optional[float] = None
+        self._glossary_entries: List[Tuple[str, str]] = []
+
+    def _load_skill_prompt(self) -> str:
+        try:
+            mtime = os.path.getmtime(SKILL_FILE_PATH)
+            if self._skill_mtime != mtime:
+                with open(SKILL_FILE_PATH, "r", encoding="utf-8") as f:
+                    content = f.read().strip()
+                if content:
+                    self._skill_prompt_cache = content
+                self._skill_mtime = mtime
+        except OSError:
+            pass
+        return self._skill_prompt_cache
+
+    def _load_glossary(self) -> List[Tuple[str, str]]:
+        try:
+            mtime = os.path.getmtime(GLOSSARY_FILE_PATH)
+            if self._glossary_mtime != mtime:
+                with open(GLOSSARY_FILE_PATH, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                entries: List[Tuple[str, str]] = []
+                if isinstance(data, dict):
+                    for key, val in data.items():
+                        if isinstance(val, dict):
+                            for k, v in val.items():
+                                if isinstance(k, str) and isinstance(v, str) and k.strip() and v.strip():
+                                    entries.append((k.strip(), v.strip()))
+                        elif isinstance(val, str) and key.strip() and val.strip():
+                            entries.append((key.strip(), val.strip()))
+                entries.sort(key=lambda pair: len(pair[0]), reverse=True)
+                self._glossary_entries = entries
+                self._glossary_mtime = mtime
+        except Exception as exc:
+            if self._glossary_mtime is None:
+                print(f"[WARN] Failed to load glossary.json: {exc}")
+        return self._glossary_entries
+
+    def _match_glossary(self, texts: List[str], limit: int = 25) -> List[Tuple[str, str]]:
+        entries = self._load_glossary()
+        if not entries or not texts:
+            return []
+        joined = "\n".join(texts)
+        joined_lower = joined.lower()
+        matched: List[Tuple[str, str]] = []
+        for src_term, zh_term in entries:
+            if src_term.isascii():
+                if src_term.lower() in joined_lower:
+                    matched.append((src_term, zh_term))
+            elif src_term in joined:
+                matched.append((src_term, zh_term))
+            if len(matched) >= limit:
+                break
+        return matched
 
     def ocr_engine_label(self) -> str:
         if self._manga_ocr is not None:
@@ -256,9 +345,12 @@ class MangaTranslatorPipeline:
             y1 = max(0, min(ys))
             x2 = min(w_img, max(xs))
             y2 = min(h_img, max(ys))
-            if (x2 - x1) < 10 or (y2 - y1) < 10:
+            if (x2 - x1) < 12 or (y2 - y1) < 12:
                 continue
-            boxes.append(TextBox(x1, y1, x2, y2, str(text or "").strip(), score))
+            clean_text = str(text or "").strip()
+            if (x2 - x1) * (y2 - y1) < 180 and not _is_meaningful_text(clean_text):
+                continue
+            boxes.append(TextBox(x1, y1, x2, y2, clean_text, score))
 
         if not boxes:
             return []
@@ -350,24 +442,31 @@ class MangaTranslatorPipeline:
         }.get(source_lang, "外语漫画")
 
         items = [{"id": idx + 1, "src": g.source_text} for idx, g in enumerate(groups)]
-        system_prompt = (
-            f"你是资深中文漫画汉化组翻译。请将输入的{lang_hint}气泡台词翻译成自然、地道、符合人物口吻与画面语境的简体中文。"
-            "保留语气、拟声词和情绪；禁止说教、拒绝或审查修改原意。"
-            "严格只输出 JSON 数组，不要输出任何额外文字，格式为：[{\"id\":1,\"zh\":\"中文译文\"}]"
-        )
+        skill_prompt = self._load_skill_prompt()
+        system_prompt = f"{skill_prompt}\n\n当前漫画语言类型：{lang_hint}。"
+
         user_prompt = json.dumps(items, ensure_ascii=False)
+        matched_terms = self._match_glossary([g.source_text for g in groups])
+        if matched_terms:
+            glossary_lines = "\n".join(f"- {src} -> {zh}" for src, zh in matched_terms)
+            user_prompt += f"\n\n【本页命中术语参考（结合语境灵活选用，勿生硬照搬）】\n{glossary_lines}"
 
         payload = {
             "model": "qwen4",
             "messages": [
                 {"role": "system", "content": system_prompt},
+                {"role": "user", "content": _FEW_SHOT_USER},
+                {"role": "assistant", "content": _FEW_SHOT_ASSISTANT},
                 {"role": "user", "content": user_prompt},
             ],
-            "temperature": 0.2,
-            "max_tokens": min(2048, max(256, len(groups) * 96)),
+            "temperature": 0.35,
+            "top_p": 0.85,
+            "repeat_penalty": 1.08,
+            "max_tokens": min(3072, max(384, len(groups) * 128)),
             "chat_template_kwargs": {"enable_thinking": False},
         }
 
+        t_llm = time.perf_counter()
         resp = httpx.post(LLM_CHAT_URL, json=payload, timeout=90.0)
         resp.raise_for_status()
         data = resp.json()
@@ -376,6 +475,13 @@ class MangaTranslatorPipeline:
 
         for idx, grp in enumerate(groups):
             grp.translated_text = mapping.get(idx + 1, grp.source_text)
+
+        llm_ms = int((time.perf_counter() - t_llm) * 1000)
+        print(f"[Translate] {len(groups)} bubbles in {llm_ms}ms (glossary hits: {len(matched_terms)})")
+        for idx, grp in enumerate(groups):
+            src_short = grp.source_text.replace("\n", " ")[:48]
+            zh_short = grp.translated_text.replace("\n", " ")[:48]
+            print(f"  [#{idx + 1}] {src_short} => {zh_short}")
 
     def render_translations(self, img_bgr: np.ndarray, groups: List[BubbleGroup]) -> np.ndarray:
         if not groups:
