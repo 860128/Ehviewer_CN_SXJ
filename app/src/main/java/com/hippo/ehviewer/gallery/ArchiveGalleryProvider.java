@@ -31,10 +31,12 @@ import com.hippo.lib.image.Image;
 import com.hippo.unifile.UniFile;
 import com.hippo.unifile.UniRandomAccessFile;
 import com.hippo.util.NaturalComparator;
+import com.hippo.lib.yorozuya.IOUtils;
 import com.hippo.lib.yorozuya.thread.PriorityThread;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Iterator;
@@ -42,6 +44,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Stack;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class ArchiveGalleryProvider extends GalleryProvider2 {
@@ -57,6 +62,7 @@ public class ArchiveGalleryProvider extends GalleryProvider2 {
   private String error;
 
   private final Stack<Integer> requests = new Stack<>();
+  private final LinkedBlockingQueue<SaveRequest> saveRequests = new LinkedBlockingQueue<>();
   private final AtomicInteger extractingIndex = new AtomicInteger(GalleryPageView.INVALID_INDEX);
   private final LinkedHashMap<Integer, InputStream> streams = new LinkedHashMap<>();
   private final AtomicInteger decodingIndex = new AtomicInteger(GalleryPageView.INVALID_INDEX);
@@ -142,8 +148,23 @@ public class ArchiveGalleryProvider extends GalleryProvider2 {
 
   @Override
   public boolean save(int index, @NonNull UniFile file) {
-    // TODO
-    return false;
+    if (index < 0 || (size >= 0 && index >= size) || archiveThread == null) {
+      return false;
+    }
+    SaveRequest req = new SaveRequest(index, file);
+    saveRequests.add(req);
+    synchronized (requests) {
+      requests.notify();
+    }
+    try {
+      if (!req.latch.await(30, TimeUnit.SECONDS)) {
+        return false;
+      }
+      return req.success;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
   }
 
   @Nullable
@@ -168,6 +189,7 @@ public class ArchiveGalleryProvider extends GalleryProvider2 {
         size = STATE_ERROR;
         error = GetText.getString(R.string.error_reading_failed);
         notifyDataChanged();
+        failPendingSaves();
         return;
       }
 
@@ -181,6 +203,7 @@ public class ArchiveGalleryProvider extends GalleryProvider2 {
         size = STATE_ERROR;
         error = GetText.getString(R.string.error_invalid_archive);
         notifyDataChanged();
+        failPendingSaves();
         return;
       }
 
@@ -191,47 +214,94 @@ public class ArchiveGalleryProvider extends GalleryProvider2 {
       size = entries.size();
       notifyDataChanged();
 
-      while (!Thread.currentThread().isInterrupted()) {
-        int index;
-        synchronized (requests) {
-          if (requests.isEmpty()) {
+      try {
+        while (!Thread.currentThread().isInterrupted()) {
+          SaveRequest pendingSave = saveRequests.poll();
+          if (pendingSave != null) {
+            boolean ok = false;
+            OutputStream os = null;
             try {
-              requests.wait();
-            } catch (InterruptedException e) {
-              // Interrupted
-              break;
+              if (pendingSave.index >= 0 && pendingSave.index < entries.size()) {
+                os = pendingSave.file.openOutputStream();
+                entries.get(pendingSave.index).extract(os);
+                ok = true;
+              }
+            } catch (IOException | ArchiveException e) {
+              e.printStackTrace();
+            } finally {
+              IOUtils.closeQuietly(os);
+              pendingSave.success = ok;
+              pendingSave.latch.countDown();
             }
             continue;
           }
-          index = requests.pop();
-          extractingIndex.lazySet(index);
-        }
 
-        // Check index valid
-        if (index < 0 || index >= entries.size()) {
-          extractingIndex.lazySet(GalleryPageView.INVALID_INDEX);
-          notifyPageFailed(index, GetText.getString(R.string.error_out_of_range));
-          continue;
-        }
+          int index;
+          synchronized (requests) {
+            if (requests.isEmpty() && saveRequests.isEmpty()) {
+              try {
+                requests.wait();
+              } catch (InterruptedException e) {
+                // Interrupted
+                break;
+              }
+              continue;
+            }
+            if (!saveRequests.isEmpty()) {
+              continue;
+            }
+            index = requests.pop();
+            extractingIndex.lazySet(index);
+          }
 
-        Pipe pipe = new Pipe(4 * 1024);
-
-        synchronized (streams) {
-          if (streams.get(index) != null) {
+          // Check index valid
+          if (index < 0 || index >= entries.size()) {
+            extractingIndex.lazySet(GalleryPageView.INVALID_INDEX);
+            notifyPageFailed(index, GetText.getString(R.string.error_out_of_range));
             continue;
           }
-          streams.put(index, pipe.inputStream);
-          streams.notify();
-        }
 
-        try {
-          entries.get(index).extract(pipe.outputStream);
-        } catch (ArchiveException e) {
-          e.printStackTrace();
-        } finally {
-          extractingIndex.lazySet(GalleryPageView.INVALID_INDEX);
+          Pipe pipe = new Pipe(4 * 1024);
+
+          synchronized (streams) {
+            if (streams.get(index) != null) {
+              continue;
+            }
+            streams.put(index, pipe.inputStream);
+            streams.notify();
+          }
+
+          try {
+            entries.get(index).extract(pipe.outputStream);
+          } catch (ArchiveException e) {
+            e.printStackTrace();
+          } finally {
+            extractingIndex.lazySet(GalleryPageView.INVALID_INDEX);
+          }
         }
+      } finally {
+        failPendingSaves();
       }
+    }
+
+    private void failPendingSaves() {
+      SaveRequest req;
+      while ((req = saveRequests.poll()) != null) {
+        req.success = false;
+        req.latch.countDown();
+      }
+    }
+  }
+
+  private static class SaveRequest {
+    final int index;
+    final UniFile file;
+    final CountDownLatch latch = new CountDownLatch(1);
+    volatile boolean success = false;
+
+    SaveRequest(int index, UniFile file) {
+      this.index = index;
+      this.file = file;
     }
   }
 

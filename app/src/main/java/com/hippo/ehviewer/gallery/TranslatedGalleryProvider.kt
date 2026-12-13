@@ -13,6 +13,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 包装任意 [GalleryProvider2]（在线/本地/压缩包），在不修改原图的前提下优先展示已缓存的中文译图，并支持一键切回原文。
@@ -30,6 +31,7 @@ class TranslatedGalleryProvider(
 
     private val pendingTranslatedIndexes = Collections.synchronizedSet(HashSet<Int>())
     private val failedOriginalPages = Collections.synchronizedSet(HashSet<Int>())
+    private val generation = AtomicInteger(0)
 
     fun isShowingTranslatedPage(index: Int): Boolean {
         return isShowTranslated && index >= 0 && store.hasTranslatedPage(galleryKey, index)
@@ -40,6 +42,8 @@ class TranslatedGalleryProvider(
             return
         }
         isShowTranslated = show
+        generation.incrementAndGet()
+        pendingTranslatedIndexes.clear()
         clearCache()
         notifyDataChanged()
     }
@@ -103,6 +107,7 @@ class TranslatedGalleryProvider(
     }
 
     override fun stop() {
+        generation.incrementAndGet()
         pendingTranslatedIndexes.clear()
         failedOriginalPages.clear()
         delegate.setListener(null)
@@ -164,17 +169,18 @@ class TranslatedGalleryProvider(
         if (!file.isFile || file.length() <= 0L) {
             return false
         }
+        val capturedGen = generation.get()
         pendingTranslatedIndexes.add(index)
         notifyPageWait(index)
         IoThreadPoolExecutor.instance.execute {
-            if (!pendingTranslatedIndexes.remove(index)) {
-                return@execute
-            }
-            if (!isShowTranslated) {
-                if (forceOriginalOnMiss) {
-                    delegate.forceRequest(index)
-                } else {
-                    delegate.request(index)
+            if (!pendingTranslatedIndexes.contains(index) || capturedGen != generation.get() || !isShowTranslated) {
+                pendingTranslatedIndexes.remove(index)
+                if (capturedGen == generation.get() && !isShowTranslated) {
+                    if (forceOriginalOnMiss) {
+                        delegate.forceRequest(index)
+                    } else {
+                        delegate.request(index)
+                    }
                 }
                 return@execute
             }
@@ -189,14 +195,24 @@ class TranslatedGalleryProvider(
                 IOUtils.closeQuietly(fis)
             }
 
-            if (image != null) {
-                notifyPageSucceed(index, image)
-            } else {
-                store.deleteTranslatedPage(galleryKey, index)
-                if (forceOriginalOnMiss) {
-                    delegate.forceRequest(index)
-                } else {
-                    delegate.request(index)
+            val stillWanted = pendingTranslatedIndexes.remove(index) &&
+                capturedGen == generation.get() &&
+                isShowTranslated
+            when {
+                image != null && stillWanted -> notifyPageSucceed(index, image)
+                image != null -> {
+                    // Request was cancelled or user toggled back to original during decode: do not populate mImageCache
+                    image.recycle()
+                }
+                else -> {
+                    store.deleteTranslatedPage(galleryKey, index)
+                    if (capturedGen == generation.get()) {
+                        if (forceOriginalOnMiss) {
+                            delegate.forceRequest(index)
+                        } else {
+                            delegate.request(index)
+                        }
+                    }
                 }
             }
         }

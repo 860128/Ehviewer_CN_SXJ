@@ -1,6 +1,7 @@
 package com.hippo.ehviewer.translate
 
 import com.alibaba.fastjson.JSON
+import okhttp3.Call
 import okhttp3.MediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
@@ -26,7 +27,8 @@ object MangaTranslateClient {
     data class TranslateResponse(
         val imageBytes: ByteArray,
         val translatedBlocks: Int,
-        val elapsedMs: Long
+        val elapsedMs: Long,
+        val untranslatedBlocks: Int = 0
     )
 
     private val healthClient: OkHttpClient by lazy {
@@ -41,7 +43,7 @@ object MangaTranslateClient {
         OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
+            .readTimeout(300, TimeUnit.SECONDS)
             .build()
     }
 
@@ -113,7 +115,8 @@ object MangaTranslateClient {
         rawServerUrl: String,
         imageFile: File,
         sourceLang: String = "auto",
-        targetLang: String = "zh-CN"
+        targetLang: String = "zh-CN",
+        onCallCreated: ((Call) -> Unit)? = null
     ): TranslateResponse {
         val baseUrl = normalizeServerUrl(rawServerUrl)
         if (baseUrl.isEmpty()) {
@@ -137,7 +140,9 @@ object MangaTranslateClient {
             .post(requestBody)
             .build()
 
-        translateClient.newCall(request).execute().use { response ->
+        val call = translateClient.newCall(request)
+        onCallCreated?.invoke(call)
+        call.execute().use { response ->
             if (!response.isSuccessful) {
                 val errBody = try {
                     response.body()?.string().orEmpty()
@@ -152,10 +157,12 @@ object MangaTranslateClient {
             }
             val blocks = response.header("X-Translated-Blocks")?.toIntOrNull() ?: 0
             val elapsedMs = response.header("X-Elapsed-Ms")?.toLongOrNull() ?: 0L
+            val untranslatedBlocks = response.header("X-Untranslated-Count")?.toIntOrNull() ?: 0
             return TranslateResponse(
                 imageBytes = bytes,
                 translatedBlocks = blocks,
-                elapsedMs = elapsedMs
+                elapsedMs = elapsedMs,
+                untranslatedBlocks = untranslatedBlocks
             )
         }
     }

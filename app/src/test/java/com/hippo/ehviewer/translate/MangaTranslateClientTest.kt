@@ -35,5 +35,14 @@ class MangaTranslateClientTest {
         val invalid = MangaTranslateClient.parseHealthJson("not json")
         assertFalse(invalid.reachable)
         assertFalse(invalid.llmReady)
+
+        val resp = MangaTranslateClient.TranslateResponse(
+            imageBytes = byteArrayOf(1, 2, 3),
+            translatedBlocks = 5,
+            elapsedMs = 1200L,
+            untranslatedBlocks = 2
+        )
+        assertEquals(5, resp.translatedBlocks)
+        assertEquals(2, resp.untranslatedBlocks)
     }
 }

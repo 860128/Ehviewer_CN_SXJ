@@ -711,8 +711,15 @@ public final class SpiderQueen implements Runnable {
 
     @Nullable
     public UniFile save(int index, @NonNull UniFile dir, @NonNull String filename) {
+        int size = size();
+        if (index < 0 || (size > 0 && index >= size)) {
+            return null;
+        }
         int state = getPageState(index);
-        if (STATE_FINISHED != state) {
+        if (STATE_DOWNLOADING == state) {
+            return null;
+        }
+        if (STATE_FINISHED != state && !mSpiderDen.contain(index)) {
             return null;
         }
 

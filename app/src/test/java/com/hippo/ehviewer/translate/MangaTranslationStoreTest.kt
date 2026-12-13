@@ -59,4 +59,31 @@ class MangaTranslationStoreTest {
         assertEquals(1, store.clearGallery(key))
         assertEquals(0, store.countTranslatedPages(key))
     }
+
+    @Test
+    fun partialMarker_tracksIncompletePagesAndCleansUp() {
+        val root = tempFolder.newFolder("translated_partial")
+        val store = MangaTranslationStore(root)
+        val key = "eh_556677"
+        val partialBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x10)
+        val fullBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x20, 0x30)
+
+        store.saveTranslatedPage(key, 1, partialBytes, isPartial = true)
+        assertTrue(store.hasTranslatedPage(key, 1))
+        assertTrue(store.isPartialPage(key, 1))
+        assertFalse(store.hasCompleteTranslatedPage(key, 1))
+
+        // Overwrite cleanly clears the partial marker
+        store.saveTranslatedPage(key, 1, fullBytes, isPartial = false)
+        assertTrue(store.hasTranslatedPage(key, 1))
+        assertFalse(store.isPartialPage(key, 1))
+        assertTrue(store.hasCompleteTranslatedPage(key, 1))
+        assertArrayEquals(fullBytes, store.getTranslatedFile(key, 1).readBytes())
+
+        // clearGallery deletes partial markers too
+        store.saveTranslatedPage(key, 2, partialBytes, isPartial = true)
+        assertEquals(2, store.clearGallery(key))
+        assertFalse(store.isPartialPage(key, 2))
+        assertFalse(store.getPartialMarkerFile(key, 2).exists())
+    }
 }

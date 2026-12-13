@@ -129,6 +129,7 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
     public static final String DATA_IN_EVENT = "data_in_event";
     public static final String KEY_PAGE = "page";
     public static final String KEY_CURRENT_INDEX = "current_index";
+    public static final String KEY_AUTO_TRANSLATE = "auto_translate";
 
     private static final long SLIDER_ANIMATION_DURING = 150;
     private static final long HIDE_SLIDER_DELAY = 3000;
@@ -194,6 +195,7 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
 
     private boolean canFinish = false;
     private boolean autoTransferring = false;
+    private boolean mRestoredAutoTranslate = false;
 
     private final ConcurrentPool<NotifyTask> mNotifyTaskPool = new ConcurrentPool<>(3);
 
@@ -352,6 +354,7 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         mGalleryInfo = savedInstanceState.getParcelable(KEY_GALLERY_INFO);
         mPage = savedInstanceState.getInt(KEY_PAGE, -1);
         mCurrentIndex = savedInstanceState.getInt(KEY_CURRENT_INDEX);
+        mRestoredAutoTranslate = savedInstanceState.getBoolean(KEY_AUTO_TRANSLATE, false);
         buildProvider();
     }
 
@@ -366,6 +369,7 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         }
         outState.putInt(KEY_PAGE, mPage);
         outState.putInt(KEY_CURRENT_INDEX, mCurrentIndex);
+        outState.putBoolean(KEY_AUTO_TRANSLATE, mTranslateController != null && mTranslateController.isAutoTranslateEnabled());
     }
 
     @Override
@@ -474,6 +478,10 @@ public class GalleryActivity extends EhActivity implements SeekBar.OnSeekBarChan
         mCurrentIndex = startPage;
         if (mTranslateController != null) {
             mTranslateController.updateTotalPages(mSize);
+            if (mRestoredAutoTranslate) {
+                mTranslateController.restoreAutoTranslate(true, mCurrentIndex, mSize);
+                mRestoredAutoTranslate = false;
+            }
         }
         if (mGalleryView != null) {
             mLayoutMode = mGalleryView.getLayoutMode();
