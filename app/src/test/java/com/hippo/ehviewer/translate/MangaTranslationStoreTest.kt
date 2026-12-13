@@ -86,4 +86,27 @@ class MangaTranslationStoreTest {
         assertFalse(store.isPartialPage(key, 2))
         assertFalse(store.getPartialMarkerFile(key, 2).exists())
     }
+
+    @Test
+    fun deleteGallery_removesAllFilesAndDirectoryWhilePreservingOthers() {
+        val root = tempFolder.newFolder("translated_delete")
+        val store = MangaTranslationStore(root)
+        val targetKey = "eh_111222"
+        val otherKey = "eh_333444"
+        val jpgBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x42)
+
+        store.saveTranslatedPage(targetKey, 0, jpgBytes, isPartial = true)
+        store.saveTranslatedPage(targetKey, 1, jpgBytes, isPartial = false)
+        val targetDir = File(root, targetKey)
+        File(targetDir, "p_00003.tmp").writeBytes(byteArrayOf(0x01))
+        assertTrue(File(targetDir, ".nomedia").exists())
+
+        store.saveTranslatedPage(otherKey, 0, jpgBytes, isPartial = false)
+
+        assertEquals(2, store.deleteGallery(targetKey))
+        assertFalse(targetDir.exists())
+        assertEquals(0, store.countTranslatedPages(targetKey))
+        assertTrue(store.hasTranslatedPage(otherKey, 0))
+        assertEquals(1, store.countTranslatedPages(otherKey))
+    }
 }

@@ -45,7 +45,7 @@ class TranslatedGalleryProvider(
         generation.incrementAndGet()
         pendingTranslatedIndexes.clear()
         clearCache()
-        notifyDataChanged()
+        notifyPagesRefresh()
     }
 
     fun notifyPageTranslated(index: Int) {
@@ -171,7 +171,6 @@ class TranslatedGalleryProvider(
         }
         val capturedGen = generation.get()
         pendingTranslatedIndexes.add(index)
-        notifyPageWait(index)
         IoThreadPoolExecutor.instance.execute {
             if (!pendingTranslatedIndexes.contains(index) || capturedGen != generation.get() || !isShowTranslated) {
                 pendingTranslatedIndexes.remove(index)
@@ -266,6 +265,10 @@ class TranslatedGalleryProvider(
 
     override fun onDataChanged(index: Int) {
         notifyDataChanged(index)
+    }
+
+    override fun onPagesRefresh() {
+        notifyPagesRefresh()
     }
 
     override fun onPageWait(index: Int) {

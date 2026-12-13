@@ -34,6 +34,7 @@ import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.download.DownloadManager
 import com.hippo.ehviewer.download.DownloadService
 import com.hippo.ehviewer.spider.SpiderDen
+import com.hippo.ehviewer.translate.MangaTranslateQueueManager
 import com.hippo.ehviewer.translate.MangaTranslateService
 import com.hippo.ehviewer.ui.GalleryActivity
 import com.hippo.ehviewer.ui.MainActivity
@@ -261,9 +262,10 @@ class DownloadBatchActions(private val mHost: Host) {
     /**
      * 单条删除对话框。当前下载页未使用，保持原逻辑。
      */
-    class DeleteDialogHelper(
+    class DeleteDialogHelper @JvmOverloads constructor(
         private val mGalleryInfo: GalleryInfo, private val mBuilder: CheckBoxDialogBuilder,
-        private val mDownloadManager: DownloadManager?
+        private val mDownloadManager: DownloadManager?,
+        private val mContext: Context? = null
     ) : DialogInterface.OnClickListener {
         override fun onClick(dialog: DialogInterface?, which: Int) {
             if (which != DialogInterface.BUTTON_POSITIVE) {
@@ -272,11 +274,20 @@ class DownloadBatchActions(private val mHost: Host) {
 
             // Delete
             mDownloadManager?.deleteDownload(mGalleryInfo.gid)
+            val appCtx = mContext?.applicationContext
+            if (appCtx != null && mGalleryInfo.gid > 0L) {
+                val singleGid = LongList()
+                singleGid.add(mGalleryInfo.gid)
+                MangaTranslateService.removeGids(appCtx, singleGid)
+            }
 
             // Delete image files
             val checked = mBuilder.isChecked
             Settings.putRemoveImageFiles(checked)
             if (checked) {
+                if (appCtx != null) {
+                    MangaTranslateQueueManager.deleteTranslationsForGalleryInfoAsync(appCtx, mGalleryInfo)
+                }
                 val file = SpiderDen.getExistingGalleryDownloadDir(mGalleryInfo)
                 EhDB.removeDownloadDirname(mGalleryInfo.gid)
                 if (file != null) {
@@ -299,19 +310,22 @@ class DownloadBatchActions(private val mHost: Host) {
                 return
             }
 
+            val appContext = mRecyclerView?.context?.applicationContext
+
             // Cancel check mode
             mRecyclerView?.outOfCustomChoiceMode()
 
             // Delete
             mDownloadManager?.deleteRangeDownload(mGidList)
-            mRecyclerView?.context?.let { ctx ->
-                MangaTranslateService.removeGids(ctx, mGidList)
+            if (appContext != null) {
+                MangaTranslateService.removeGids(appContext, mGidList)
             }
 
             // Delete image files
             val checked = mBuilder.isChecked
             Settings.putRemoveImageFiles(checked)
             if (checked) {
+                MangaTranslateQueueManager.deleteTranslationsForDownloadsAsync(appContext, mDownloadInfoList)
                 deleteGalleryFilesAsync(mDownloadInfoList)
             }
         }

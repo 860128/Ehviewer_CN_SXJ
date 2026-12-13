@@ -67,6 +67,9 @@ class MangaTranslateService : Service() {
     private val workerRunning = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
     @Volatile
+    private var currentProcessingGid: Long = -1L
+    private val removedGids = Collections.synchronizedSet(HashSet<Long>())
+    @Volatile
     private var activeCall: Call? = null
     private var workerThread: Thread? = null
 
@@ -111,7 +114,11 @@ class MangaTranslateService : Service() {
             ACTION_REMOVE_GIDS -> {
                 val gids = readGidsExtra(intent)
                 if (gids.isNotEmpty()) {
+                    removedGids.addAll(gids)
                     MangaTranslateQueueManager.removeGids(applicationContext, gids)
+                    if (currentProcessingGid in gids) {
+                        activeCall?.cancel()
+                    }
                 }
                 if (!workerRunning.get() && MangaTranslateQueueManager.getQueuedGids(applicationContext).isEmpty()) {
                     stopForegroundAndSelf()
@@ -120,6 +127,7 @@ class MangaTranslateService : Service() {
             ACTION_ENQUEUE_RANGE -> {
                 val gids = readGidsExtra(intent)
                 if (gids.isNotEmpty()) {
+                    removedGids.removeAll(gids.toSet())
                     stopRequested.set(false)
                     MangaTranslateQueueManager.enqueue(applicationContext, gids)
                 }
@@ -127,6 +135,7 @@ class MangaTranslateService : Service() {
             }
             ACTION_RESUME -> {
                 stopRequested.set(false)
+                removedGids.removeAll(MangaTranslateQueueManager.getQueuedGids(applicationContext).toSet())
                 MangaTranslateQueueManager.restorePendingStates(applicationContext)
                 if (MangaTranslateQueueManager.getQueuedGids(applicationContext).isEmpty()) {
                     stopForegroundAndSelf()
@@ -372,46 +381,40 @@ class MangaTranslateService : Service() {
                 val isArchive = !info.archiveUri.isNullOrBlank() &&
                     info.archiveUri.startsWith("content://", ignoreCase = true)
 
-                if (isArchive) {
-                    val result = processArchiveBook(
-                        info = info,
-                        galleryKey = galleryKey,
-                        title = title,
-                        serverUrl = serverUrl,
-                        sourceLang = sourceLang,
-                        store = store
-                    )
+                currentProcessingGid = gid
+                try {
+                    val result = if (isArchive) {
+                        processArchiveBook(
+                            info = info,
+                            galleryKey = galleryKey,
+                            title = title,
+                            serverUrl = serverUrl,
+                            sourceLang = sourceLang,
+                            store = store
+                        )
+                    } else {
+                        processDirectoryBook(
+                            info = info,
+                            galleryKey = galleryKey,
+                            title = title,
+                            serverUrl = serverUrl,
+                            sourceLang = sourceLang,
+                            store = store
+                        )
+                    }
                     newlyTranslatedPages += result.newPages
                     if (result.connectionError != null) {
                         abortedByConnectionError = result.connectionError
                         break
                     }
-                    if (!stopRequested.get()) {
+                    if (!stopRequested.get() && !removedGids.contains(gid)) {
                         if (result.completed) {
                             completedBooks++
                         }
                         MangaTranslateQueueManager.popCompletedGid(applicationContext, gid)
                     }
-                } else {
-                    val result = processDirectoryBook(
-                        info = info,
-                        galleryKey = galleryKey,
-                        title = title,
-                        serverUrl = serverUrl,
-                        sourceLang = sourceLang,
-                        store = store
-                    )
-                    newlyTranslatedPages += result.newPages
-                    if (result.connectionError != null) {
-                        abortedByConnectionError = result.connectionError
-                        break
-                    }
-                    if (!stopRequested.get()) {
-                        if (result.completed) {
-                            completedBooks++
-                        }
-                        MangaTranslateQueueManager.popCompletedGid(applicationContext, gid)
-                    }
+                } finally {
+                    currentProcessingGid = -1L
                 }
             }
         } catch (e: Throwable) {
@@ -498,7 +501,7 @@ class MangaTranslateService : Service() {
         var consecutiveConnErrors = 0
 
         for (page in 0 until totalPages) {
-            if (stopRequested.get()) {
+            if (stopRequested.get() || removedGids.contains(info.gid)) {
                 return BookResult(newPages, completed = false)
             }
             if (!waitWhileReaderBusy(info.gid, galleryKey, title, translatedCount, totalPages, page)) {
@@ -538,7 +541,7 @@ class MangaTranslateService : Service() {
                 MangaTranslateQueueManager.TaskState.TRANSLATING
             )
 
-            val outcome = translateUniFilePage(srcUniFile, galleryKey, page, serverUrl, sourceLang, store)
+            val outcome = translateUniFilePage(info.gid, srcUniFile, galleryKey, page, serverUrl, sourceLang, store)
             if (outcome.connectionError != null) {
                 consecutiveConnErrors++
                 if (consecutiveConnErrors >= 3) {
@@ -622,7 +625,7 @@ class MangaTranslateService : Service() {
             var consecutiveConnErrors = 0
 
             for (page in 0 until totalPages) {
-                if (stopRequested.get()) {
+                if (stopRequested.get() || removedGids.contains(info.gid)) {
                     return BookResult(newPages, completed = false)
                 }
                 if (!waitWhileReaderBusy(info.gid, galleryKey, title, translatedCount, totalPages, page)) {
@@ -665,24 +668,26 @@ class MangaTranslateService : Service() {
                     } finally {
                         IOUtils.closeQuietly(os)
                     }
-                    if (tempFile.isFile && tempFile.length() > 0L) {
+                    if (!stopRequested.get() && !removedGids.contains(info.gid) && tempFile.isFile && tempFile.length() > 0L) {
                         val resp = MangaTranslateClient.translateImage(serverUrl, tempFile, sourceLang) { call ->
                             activeCall = call
-                            if (stopRequested.get()) {
+                            if (stopRequested.get() || removedGids.contains(info.gid)) {
                                 call.cancel()
                             }
                         }
-                        store.saveTranslatedPage(
-                            galleryKey,
-                            page,
-                            resp.imageBytes,
-                            isPartial = resp.untranslatedBlocks > 0
-                        )
-                        saved = true
+                        if (!stopRequested.get() && !removedGids.contains(info.gid)) {
+                            store.saveTranslatedPage(
+                                galleryKey,
+                                page,
+                                resp.imageBytes,
+                                isPartial = resp.untranslatedBlocks > 0
+                            )
+                            saved = true
+                        }
                     }
                 } catch (e: Throwable) {
                     ExceptionUtils.throwIfFatal(e)
-                    if (!stopRequested.get()) {
+                    if (!stopRequested.get() && !removedGids.contains(info.gid)) {
                         connErr = e.message ?: e.javaClass.simpleName
                     }
                 } finally {
@@ -786,6 +791,7 @@ class MangaTranslateService : Service() {
     private data class PageOutcome(val saved: Boolean, val connectionError: String? = null)
 
     private fun translateUniFilePage(
+        gid: Long,
         srcFile: UniFile,
         galleryKey: String,
         page: Int,
@@ -793,6 +799,9 @@ class MangaTranslateService : Service() {
         sourceLang: String,
         store: MangaTranslationStore
     ): PageOutcome {
+        if (stopRequested.get() || removedGids.contains(gid)) {
+            return PageOutcome(false)
+        }
         val tempFile = File(cacheDir, "tr_svc_${System.nanoTime()}_$page.jpg")
         try {
             var input: InputStream? = null
@@ -805,14 +814,17 @@ class MangaTranslateService : Service() {
                 IOUtils.closeQuietly(input)
                 IOUtils.closeQuietly(output)
             }
-            if (!tempFile.isFile || tempFile.length() <= 0L) {
+            if (!tempFile.isFile || tempFile.length() <= 0L || stopRequested.get() || removedGids.contains(gid)) {
                 return PageOutcome(false)
             }
             val resp = MangaTranslateClient.translateImage(serverUrl, tempFile, sourceLang) { call ->
                 activeCall = call
-                if (stopRequested.get()) {
+                if (stopRequested.get() || removedGids.contains(gid)) {
                     call.cancel()
                 }
+            }
+            if (stopRequested.get() || removedGids.contains(gid)) {
+                return PageOutcome(false)
             }
             store.saveTranslatedPage(
                 galleryKey,
@@ -823,7 +835,7 @@ class MangaTranslateService : Service() {
             return PageOutcome(true)
         } catch (e: Throwable) {
             ExceptionUtils.throwIfFatal(e)
-            if (stopRequested.get()) {
+            if (stopRequested.get() || removedGids.contains(gid)) {
                 return PageOutcome(false)
             }
             return PageOutcome(false, connectionError = e.message ?: e.javaClass.simpleName)

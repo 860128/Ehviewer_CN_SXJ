@@ -1055,6 +1055,17 @@ public final class GalleryView extends GLView implements GestureRecognizer.Liste
         }
     }
 
+    @RenderThread
+    void collectBoundPages(@NonNull List<GalleryPageView> out) {
+        out.clear();
+        for (int i = 0, n = getComponentCount(); i < n; i++) {
+            GLView view = getComponent(i);
+            if (view instanceof GalleryPageView) {
+                out.add((GalleryPageView) view);
+            }
+        }
+    }
+
     GalleryPageView obtainPage() {
         GalleryPageView page = mGalleryPageViewPool.pop();
         if (page == null) {

@@ -3,6 +3,7 @@ package com.hippo.ehviewer.translate
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.hippo.ehviewer.client.data.GalleryInfo
 import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.util.IoThreadPoolExecutor
 import java.util.Collections
@@ -243,6 +244,48 @@ object MangaTranslateQueueManager {
             liveStates.remove(gid)
         }
         notifyListeners(-1L)
+    }
+
+    @JvmStatic
+    fun deleteTranslationsForDownloadsAsync(context: Context?, infos: Collection<DownloadInfo?>?) {
+        if (context == null || infos.isNullOrEmpty()) return
+        val keys = LinkedHashSet<String>()
+        for (info in infos) {
+            if (info == null) continue
+            keys.add(resolveGalleryKey(info))
+            if (info.gid > 0L) {
+                keys.add(MangaTranslationStore.buildGalleryKey(info.gid, null, null))
+            }
+            liveStates.remove(info.gid)
+            gidToGalleryKey.remove(info.gid)
+        }
+        if (keys.isEmpty()) return
+        for (key in keys) {
+            translatedCountCache.remove(key)
+        }
+        val appCtx = context.applicationContext
+        IoThreadPoolExecutor.instance.execute {
+            val store = MangaTranslationStore(appCtx)
+            for (key in keys) {
+                store.deleteGallery(key)
+            }
+            notifyListeners(-1L)
+        }
+    }
+
+    @JvmStatic
+    fun deleteTranslationsForGalleryInfoAsync(context: Context?, info: GalleryInfo?) {
+        if (context == null || info == null || info.gid <= 0L) return
+        val key = MangaTranslationStore.buildGalleryKey(info.gid, null, null)
+        translatedCountCache.remove(key)
+        liveStates.remove(info.gid)
+        gidToGalleryKey.remove(info.gid)
+        val appCtx = context.applicationContext
+        val gid = info.gid
+        IoThreadPoolExecutor.instance.execute {
+            MangaTranslationStore(appCtx).deleteGallery(key)
+            notifyListeners(gid)
+        }
     }
 
     fun clearQueue(context: Context) {

@@ -109,22 +109,31 @@ class MangaTranslationStore(private val rootDir: File) {
         return !file.exists() || file.delete()
     }
 
-    fun clearGallery(galleryKey: String): Int {
+    fun clearGallery(galleryKey: String): Int = deleteGallery(galleryKey)
+
+    fun deleteGallery(galleryKey: String): Int {
         val dir = File(rootDir, sanitizeSegment(galleryKey))
         if (!dir.exists() || !dir.isDirectory) {
             return 0
         }
         var removed = 0
-        val files = dir.listFiles() ?: return 0
-        for (file in files) {
-            if (file.isFile) {
-                if (file.name.endsWith(".jpg", ignoreCase = true) && file.delete()) {
-                    removed++
-                } else if (file.name.endsWith(".partial", ignoreCase = true) || file.name.endsWith(".tmp", ignoreCase = true)) {
-                    file.delete()
+        val files = dir.listFiles()
+        if (files != null) {
+            for (file in files) {
+                if (file.isFile) {
+                    if (file.name.endsWith(".jpg", ignoreCase = true) && file.delete()) {
+                        removed++
+                    } else if (
+                        file.name.endsWith(".partial", ignoreCase = true) ||
+                        file.name.endsWith(".tmp", ignoreCase = true) ||
+                        file.name == ".nomedia"
+                    ) {
+                        file.delete()
+                    }
                 }
             }
         }
+        dir.delete()
         return removed
     }
 

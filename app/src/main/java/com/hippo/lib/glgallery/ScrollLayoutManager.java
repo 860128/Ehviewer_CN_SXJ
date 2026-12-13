@@ -855,6 +855,7 @@ class ScrollLayoutManager extends GalleryView.LayoutManager {
     public void onDataChanged() {
         AssertUtils.assertNotNull("The PagerLayoutManager is not attached", mAdapter);
 
+        int currentIndex = getCurrentIndex();
         // Cancel all animations
         cancelAllAnimations();
         // Remove all views
@@ -863,6 +864,9 @@ class ScrollLayoutManager extends GalleryView.LayoutManager {
         removeAllPages();
         // Reset parameters
         resetParameters();
+        if (currentIndex != GalleryPageView.INVALID_INDEX) {
+            mIndex = currentIndex;
+        }
         mGalleryView.requestFill();
     }
 

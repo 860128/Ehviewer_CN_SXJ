@@ -38,6 +38,7 @@ import com.hippo.ehviewer.spider.SpiderDen;
 import com.hippo.ehviewer.spider.SpiderInfo;
 import com.hippo.ehviewer.spider.SpiderQueen;
 import com.hippo.ehviewer.sync.GalleryTagsHelper;
+import com.hippo.ehviewer.translate.MangaTranslateService;
 import com.hippo.lib.image.Image;
 //import com.hippo.lib.image.Image1;
 import com.hippo.unifile.UniFile;
@@ -740,6 +741,11 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
 
     public void deleteDownload(long gid) {
         stopDownloadInternal(gid);
+        if (mContext != null && gid > 0L) {
+            LongList singleList = new LongList();
+            singleList.add(gid);
+            MangaTranslateService.removeGids(mContext, singleList);
+        }
         DownloadInfo info = mAllInfoMap.get(gid);
         if (info != null) {
             // Remove from DB
@@ -769,6 +775,9 @@ public class DownloadManager implements SpiderQueen.OnSpiderListener {
 
     public void deleteRangeDownload(LongList gidList) {
         stopRangeDownloadInternal(gidList);
+        if (mContext != null && gidList != null && !gidList.isEmpty()) {
+            MangaTranslateService.removeGids(mContext, gidList);
+        }
 
         for (int i = 0, n = gidList.size(); i < n; i++) {
             long gid = gidList.get(i);

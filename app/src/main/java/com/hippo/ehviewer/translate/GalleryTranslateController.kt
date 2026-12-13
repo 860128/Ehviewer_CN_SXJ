@@ -333,7 +333,7 @@ class GalleryTranslateController(
                     5 -> {
                         val removed = store.clearGallery(provider.galleryKey)
                         provider.clearCache()
-                        provider.notifyDataChanged()
+                        provider.notifyPagesRefresh()
                         MangaTranslateQueueManager.notifyStoreChanged(activity.applicationContext, provider.galleryKey)
                         onStateChanged.run()
                         Toast.makeText(

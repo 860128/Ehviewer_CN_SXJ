@@ -21,10 +21,17 @@ import com.hippo.lib.glview.image.ImageTexture;
 import com.hippo.lib.glview.image.ImageWrapper;
 import com.hippo.lib.glview.view.GLRootView;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
 public class SimpleAdapter extends GalleryView.Adapter implements GalleryProvider.Listener {
 
     private final GalleryProvider mProvider;
     private final ImageTexture.Uploader mUploader;
+    private final Set<Integer> mKeepImageWhileReloading = new HashSet<>();
+    private final List<GalleryPageView> mTempBoundPages = new ArrayList<>(5);
     private boolean mShowIndex = true;
 
     public SimpleAdapter(@NonNull GLRootView glRootView, @NonNull GalleryProvider provider) {
@@ -56,6 +63,7 @@ public class SimpleAdapter extends GalleryView.Adapter implements GalleryProvide
 
     @Override
     public void onUnbind(GalleryPageView view, int index) {
+        mKeepImageWhileReloading.remove(index);
         mProvider.cancelRequest(index);
         view.setImage(null);
         view.setError(null, null);
@@ -73,11 +81,34 @@ public class SimpleAdapter extends GalleryView.Adapter implements GalleryProvide
 
     @Override
     public void onDataChanged() {
+        mKeepImageWhileReloading.clear();
         mGalleryView.onDataChanged();
     }
 
     @Override
+    public void onPagesRefresh() {
+        if (mGalleryView == null) {
+            return;
+        }
+        mGalleryView.collectBoundPages(mTempBoundPages);
+        for (int i = 0, n = mTempBoundPages.size(); i < n; i++) {
+            GalleryPageView page = mTempBoundPages.get(i);
+            int index = page.getIndex();
+            if (index >= 0) {
+                if (page.isLoaded()) {
+                    mKeepImageWhileReloading.add(index);
+                }
+                mProvider.request(index);
+            }
+        }
+        mTempBoundPages.clear();
+    }
+
+    @Override
     public void onPageWait(int index) {
+        if (mKeepImageWhileReloading.contains(index)) {
+            return;
+        }
         GalleryPageView page = findPageByIndex(index);
         if (page != null) {
             page.showInfo();
@@ -110,6 +141,7 @@ public class SimpleAdapter extends GalleryView.Adapter implements GalleryProvide
 
     @Override
     public void onPageSucceed(int index, ImageWrapper image) {
+        mKeepImageWhileReloading.remove(index);
         GalleryPageView page = findPageByIndex(index);
         if (page != null) {
             if (image.obtain()) {
@@ -134,6 +166,7 @@ public class SimpleAdapter extends GalleryView.Adapter implements GalleryProvide
 
     @Override
     public void onPageFailed(int index, String error) {
+        mKeepImageWhileReloading.remove(index);
         GalleryPageView page = findPageByIndex(index);
         if (page != null) {
             page.showInfo();
@@ -152,6 +185,9 @@ public class SimpleAdapter extends GalleryView.Adapter implements GalleryProvide
     public void onDataChanged(int index) {
         GalleryPageView page = findPageByIndex(index);
         if (page != null) {
+            if (page.isLoaded()) {
+                mKeepImageWhileReloading.add(index);
+            }
             mProvider.request(index);
         }
     }
