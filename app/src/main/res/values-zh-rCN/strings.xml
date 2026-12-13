@@ -1077,5 +1077,35 @@
     <string name="gallery_translate_status_done">第 %1$d 页已译 (%2$s)</string>
     <string name="gallery_translate_status_batch">批量翻译第 %1$d 页 (%2$d/%3$d · %4$ds)</string>
     <string name="gallery_translate_badge"> [译]</string>
+    <string name="translate_service_label">AI 漫画后台翻译服务</string>
+    <string name="translate_service_channel_desc">用于在下载列表或锁屏待机时持续完成 AI 批量翻译</string>
+    <string name="translate_service_preparing">正在准备 AI 翻译队列…</string>
+    <string name="translate_service_progress_text">正在翻译第 %1$d/%2$d 页 · 队列剩余 %3$d 本</string>
+    <string name="translate_service_yielding_to_reader">阅读器翻译优先，后台暂候中…</string>
+    <string name="translate_service_done_title">AI 批量翻译完成</string>
+    <string name="translate_service_done_text">已完成 %1$d 本漫画，本次新译 %2$d 页</string>
+    <string name="translate_service_paused_title">AI 翻译已暂停（队列已保留）</string>
+    <string name="translate_service_paused_text">暂停原因：%s</string>
+    <string name="translate_service_no_server">未设置电脑 WiFi 翻译服务地址</string>
+    <string name="translate_service_missing_dir">未找到本地下载目录</string>
+    <string name="download_ai_translate_selected">AI 批量翻译选中本子</string>
+    <string name="download_ai_translate_menu">AI 翻译队列与待机设置</string>
+    <string name="download_ai_translate_enqueued">已将 %d 本加入后台 AI 翻译队列</string>
+    <string name="download_ai_translate_status_idle">当前无后台 AI 翻译任务。\n在列表中长按勾选 1 本或多本，点击蓝色翻译按钮即可开始。</string>
+    <string name="download_ai_translate_not_configured">未设置</string>
+    <string name="download_ai_translate_resume_queue">继续翻译剩余队列（%d 本）</string>
+    <string name="download_ai_translate_resumed_toast">已恢复后台 AI 翻译队列</string>
+    <string name="download_ai_translate_stop_all">停止全部后台 AI 翻译</string>
+    <string name="download_ai_translate_stopped_toast">已停止后台 AI 翻译</string>
+    <string name="download_ai_translate_battery_guide">待机不断连：系统省电策略设置</string>
+    <string name="download_ai_translate_open_battery_settings">打开系统省电设置</string>
+    <string name="download_ai_translate_open_settings_failed">无法直接打开电池设置页</string>
+    <string name="download_ai_translate_battery_msg_miui">为了让小米 / Redmi 锁屏待机时继续翻译不断线：\n1. 在系统省电策略中将 EhViewer 设为「无限制」；\n2. 如有需要，在应用管理中允许「自启动」并在多任务卡片锁定应用；\n3. 保持电脑与手机在同一 WiFi（服务端工作时会自动阻止电脑休眠）。</string>
+    <string name="download_ai_translate_battery_msg_generic">为了让手机锁屏待机时继续翻译：请将 EhViewer 电池优化设为「无限制 / 不优化」，并保持电脑端翻译服务开启。</string>
+    <string name="download_ai_progress_translating">AI 翻译中 %1$d/%2$d</string>
+    <string name="download_ai_progress_paused_reader">阅读优先暂停 %1$d/%2$d</string>
+    <string name="download_ai_progress_queued">AI 排队中 %1$d/%2$d</string>
+    <string name="download_ai_progress_failed">AI 暂停 %1$d/%2$d</string>
+    <string name="download_ai_progress_done">AI 已译 %1$d/%2$d</string>
 
 </resources>

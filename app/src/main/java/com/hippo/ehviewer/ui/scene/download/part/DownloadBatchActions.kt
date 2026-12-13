@@ -34,6 +34,7 @@ import com.hippo.ehviewer.dao.DownloadInfo
 import com.hippo.ehviewer.download.DownloadManager
 import com.hippo.ehviewer.download.DownloadService
 import com.hippo.ehviewer.spider.SpiderDen
+import com.hippo.ehviewer.translate.MangaTranslateService
 import com.hippo.ehviewer.ui.GalleryActivity
 import com.hippo.ehviewer.ui.MainActivity
 import com.hippo.ehviewer.widget.MyEasyRecyclerView
@@ -69,6 +70,8 @@ class DownloadBatchActions(private val mHost: Host) {
 
         fun showRandomPicker()
 
+        fun startAiTranslateSelection(gidList: LongList?)
+
         val resources: Resources?
 
         fun getString(resId: Int): String?
@@ -91,7 +94,7 @@ class DownloadBatchActions(private val mHost: Host) {
 
             var gidList: LongList? = null
             var downloadInfoList: MutableList<DownloadInfo?>? = null
-            val collectGid = position == 1 || position == 2 || position == 3 // Start, Stop, Delete
+            val collectGid = position == 1 || position == 2 || position == 3 || position == 7 // Start, Stop, Delete, AI Translate
             val collectDownloadInfo = position == 3 || position == 4 // Delete or Move
             if (collectGid) {
                 gidList = LongList()
@@ -194,6 +197,15 @@ class DownloadBatchActions(private val mHost: Host) {
                 }
 
                 6 -> setDragEnable(fab)
+
+                7 -> {
+                    // AI Batch Translate
+                    if (gidList == null || gidList.isEmpty) {
+                        return
+                    }
+                    recyclerView.outOfCustomChoiceMode()
+                    mHost.startAiTranslateSelection(gidList)
+                }
             }
         }
     }
@@ -292,6 +304,9 @@ class DownloadBatchActions(private val mHost: Host) {
 
             // Delete
             mDownloadManager?.deleteRangeDownload(mGidList)
+            mRecyclerView?.context?.let { ctx ->
+                MangaTranslateService.removeGids(ctx, mGidList)
+            }
 
             // Delete image files
             val checked = mBuilder.isChecked

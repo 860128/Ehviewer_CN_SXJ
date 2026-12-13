@@ -73,6 +73,7 @@ import com.hippo.ehviewer.download.DownloadManager;
 import com.hippo.ehviewer.download.DownloadService;
 import com.hippo.ehviewer.event.SomethingNeedRefresh;
 import com.hippo.ehviewer.spider.SpiderInfo;
+import com.hippo.ehviewer.translate.MangaTranslateQueueManager;
 import com.hippo.ehviewer.ui.GalleryActivity;
 import com.hippo.ehviewer.ui.MainActivity;
 import com.hippo.ehviewer.ui.scene.ToolbarScene;
@@ -87,6 +88,7 @@ import com.hippo.ehviewer.ui.scene.download.part.DownloadRandomPicker;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadRandomPickerDialog;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadSearchController;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadTagsSyncController;
+import com.hippo.ehviewer.ui.scene.download.part.DownloadTranslateHelper;
 import com.hippo.ehviewer.ui.scene.gallery.detail.GalleryDetailScene;
 import com.hippo.ehviewer.ui.scene.gallery.list.EnterGalleryDetailTransaction;
 import com.hippo.ehviewer.widget.MyEasyRecyclerView;
@@ -94,6 +96,7 @@ import com.hippo.ehviewer.widget.SearchBar;
 import com.hippo.lib.yorozuya.AssertUtils;
 import com.hippo.lib.yorozuya.ObjectUtils;
 import com.hippo.lib.yorozuya.ViewUtils;
+import com.hippo.lib.yorozuya.collect.LongList;
 import com.hippo.ripple.Ripple;
 import com.hippo.scene.Announcer;
 import com.hippo.util.DrawableManager;
@@ -126,7 +129,8 @@ public class DownloadsScene extends ToolbarScene
         DownloadArchiveImporter.Host, DownloadAlbumImporter.Host, DownloadSearchController.Host,
         DownloadBatchActions.Host, DownloadPaginationController.Host,
         DownloadGuideHelper.Host, DownloadChoiceListener.Host,
-        DownloadRandomPickerDialog.Host, DownloadTagsSyncController.Host {
+        DownloadRandomPickerDialog.Host, DownloadTagsSyncController.Host,
+        MangaTranslateQueueManager.Listener {
 
     private static final String TAG = DownloadsScene.class.getSimpleName();
 
@@ -577,11 +581,13 @@ public class DownloadsScene extends ToolbarScene
         super.onViewCreated(view, savedInstanceState);
         updateTitle();
         setNavigationIcon(R.drawable.v_arrow_left_dark_x24);
+        MangaTranslateQueueManager.INSTANCE.addListener(this);
     }
 
     @Override
     public void onDestroyView() {
         super.onDestroyView();
+        MangaTranslateQueueManager.INSTANCE.removeListener(this);
 
         mGuideHelper.destroy();
         mRandomPickerDialog.dismiss();
@@ -677,6 +683,10 @@ public class DownloadsScene extends ToolbarScene
             }
             case R.id.action_sync_download_tags: {
                 showSyncTagsDialog();
+                return true;
+            }
+            case R.id.action_ai_translate_manager: {
+                DownloadTranslateHelper.showTranslateManagerDialog(getEHContext());
                 return true;
             }
             case R.id.all:
@@ -1227,6 +1237,32 @@ public class DownloadsScene extends ToolbarScene
     @Override
     public void showSyncTagsDialog() {
         mTagsSyncController.show();
+    }
+
+    @Override
+    public void startAiTranslateSelection(@Nullable LongList gidList) {
+        DownloadTranslateHelper.startTranslateSelection(getEHContext(), gidList);
+    }
+
+    @SuppressLint("NotifyDataSetChanged")
+    @Override
+    public void onTranslateStateChanged(long gid) {
+        if (!isAdded() || mAdapter == null) {
+            return;
+        }
+        if (gid > 0L && mList != null) {
+            for (int i = 0, n = mList.size(); i < n; i++) {
+                DownloadInfo item = mList.get(i);
+                if (item != null && item.gid == gid) {
+                    int pagePos = listIndexInPage(i);
+                    if (pagePos >= 0 && pagePos < mAdapter.getItemCount()) {
+                        mAdapter.notifyItemChanged(pagePos);
+                        return;
+                    }
+                }
+            }
+        }
+        mAdapter.notifyDataSetChanged();
     }
 
     @Override

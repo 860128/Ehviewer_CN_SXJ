@@ -202,6 +202,11 @@
       app:showAsAction="never"/>
 
     <item
+      android:id="@+id/action_ai_translate_manager"
+      android:title="@string/download_ai_translate_menu"
+      app:showAsAction="never"/>
+
+    <item
         android:id="@+id/import_local_archive"
         android:title="@string/import_local_archive"
         app:showAsAction="never"/>

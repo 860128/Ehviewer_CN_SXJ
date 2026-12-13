@@ -1165,6 +1165,36 @@
     <string name="gallery_translate_status_done">Page %1$d ready (%2$s)</string>
     <string name="gallery_translate_status_batch">Batch page %1$d (%2$d/%3$d · %4$ds)</string>
     <string name="gallery_translate_badge"> [译]</string>
+    <string name="translate_service_label">Background AI Manga Translation</string>
+    <string name="translate_service_channel_desc">Keeps batch manga translation active in the background</string>
+    <string name="translate_service_preparing">Preparing AI translation queue…</string>
+    <string name="translate_service_progress_text">Page %1$d/%2$d · %3$d book(s) in queue</string>
+    <string name="translate_service_yielding_to_reader">Paused for reader translation…</string>
+    <string name="translate_service_done_title">AI Batch Translation Finished</string>
+    <string name="translate_service_done_text">Completed %1$d book(s), translated %2$d new page(s)</string>
+    <string name="translate_service_paused_title">AI Translation Paused (Queue Kept)</string>
+    <string name="translate_service_paused_text">Paused: %s</string>
+    <string name="translate_service_no_server">PC translation server URL is not set</string>
+    <string name="translate_service_missing_dir">Download folder not found</string>
+    <string name="download_ai_translate_selected">AI Translate Selected</string>
+    <string name="download_ai_translate_menu">AI Translation Queue &amp; Settings</string>
+    <string name="download_ai_translate_enqueued">Added %d book(s) to background AI translation queue</string>
+    <string name="download_ai_translate_status_idle">Background AI translation is idle.\nLong-press any book(s) and tap the blue translate button to start.</string>
+    <string name="download_ai_translate_not_configured">Not configured</string>
+    <string name="download_ai_translate_resume_queue">Resume queued books (%d remaining)</string>
+    <string name="download_ai_translate_resumed_toast">Resumed background AI translation</string>
+    <string name="download_ai_translate_stop_all">Stop all background AI translations</string>
+    <string name="download_ai_translate_stopped_toast">Stopped background AI translation</string>
+    <string name="download_ai_translate_battery_guide">Standby keep-alive &amp; battery optimization</string>
+    <string name="download_ai_translate_open_battery_settings">Open system settings</string>
+    <string name="download_ai_translate_open_settings_failed">Unable to open battery settings</string>
+    <string name="download_ai_translate_battery_msg_miui">To keep translating when your Redmi/Xiaomi phone is locked on standby:\n1. Set Battery Saver to "No restrictions" (无限制).\n2. Enable "Autostart" (自启动) if needed.\n3. Keep your PC on the same WiFi with the translation bridge open.</string>
+    <string name="download_ai_translate_battery_msg_generic">To keep translating on standby, set EhViewer battery usage to "Unrestricted" / ignore battery optimizations, and keep your PC running on the same WiFi.</string>
+    <string name="download_ai_progress_translating">AI Translating %1$d/%2$d</string>
+    <string name="download_ai_progress_paused_reader">Reader Priority %1$d/%2$d</string>
+    <string name="download_ai_progress_queued">AI Queued %1$d/%2$d</string>
+    <string name="download_ai_progress_failed">AI Paused %1$d/%2$d</string>
+    <string name="download_ai_progress_done">AI Translated %1$d/%2$d</string>
     <!-- TagSelectActivity -->
     <string name="tag_search_entrance">Tag Selector</string>
 </resources>

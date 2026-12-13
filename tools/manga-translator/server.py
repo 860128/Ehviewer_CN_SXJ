@@ -1,4 +1,5 @@
 import asyncio
+import ctypes
 import os
 import socket
 from typing import List, Optional
@@ -14,6 +15,19 @@ _translate_lock = asyncio.Lock()
 
 MAX_UPLOAD_BYTES = int(os.environ.get("MANGA_MAX_UPLOAD_BYTES", str(20 * 1024 * 1024)))
 API_TOKEN = os.environ.get("MANGA_TOKEN", "").strip()
+
+_ES_CONTINUOUS = 0x80000000
+_ES_SYSTEM_REQUIRED = 0x00000001
+
+
+def _set_windows_stay_awake(awake: bool) -> None:
+    if os.name != "nt":
+        return
+    try:
+        flags = (_ES_CONTINUOUS | _ES_SYSTEM_REQUIRED) if awake else _ES_CONTINUOUS
+        ctypes.windll.kernel32.SetThreadExecutionState(flags)
+    except Exception:
+        pass
 
 
 def _is_filtered_ip(ip: str) -> bool:
@@ -93,6 +107,7 @@ async def translate_page(
     async with _translate_lock:
         if await request.is_disconnected():
             raise HTTPException(status_code=499, detail="Client disconnected before translation started")
+        _set_windows_stay_awake(True)
         try:
             out_bytes, block_count, elapsed_ms, untranslated_count = await asyncio.to_thread(
                 pipeline.process_image_bytes,
@@ -111,6 +126,8 @@ async def translate_page(
             raise HTTPException(status_code=400, detail=str(exc))
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Translation error: {exc}")
+        finally:
+            _set_windows_stay_awake(False)
 
     return Response(
         content=out_bytes,

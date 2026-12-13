@@ -55,6 +55,7 @@ import com.hippo.ehviewer.gallery.A7ZipArchive.A7ZipArchiveEntry
 import com.hippo.ehviewer.gallery.Pipe
 import com.hippo.ehviewer.spider.SpiderDen
 import com.hippo.ehviewer.spider.SpiderInfo
+import com.hippo.ehviewer.translate.MangaTranslateQueueManager
 import com.hippo.ehviewer.ui.scene.TransitionNameFactory
 import com.hippo.ehviewer.ui.scene.download.DownloadsScene
 import com.hippo.ehviewer.ui.scene.download.part.DownloadAdapter.DownloadHolder
@@ -240,6 +241,7 @@ class DownloadAdapter(scene: DownloadsScene, callback: DownloadAdapterCallback) 
                 category.setBackgroundColor(categoryColor)
             }
             bindForState(holder, info)
+            bindTranslateProgress(holder, info, spiderInfo)
 
             // Update transition name
             ViewCompat.setTransitionName(
@@ -768,6 +770,9 @@ class DownloadAdapter(scene: DownloadsScene, callback: DownloadAdapterCallback) 
         val progressBar: ProgressBar
         val percent: TextView
         val speed: TextView
+        val translateProgressContainer: View
+        val translateProgressBar: ProgressBar
+        val translateProgressText: TextView
 
         init {
             thumb = itemView.findViewById<LoadImageView>(R.id.thumb)
@@ -782,6 +787,9 @@ class DownloadAdapter(scene: DownloadsScene, callback: DownloadAdapterCallback) 
             progressBar = itemView.findViewById<ProgressBar>(R.id.progress_bar)
             percent = itemView.findViewById<TextView>(R.id.percent)
             speed = itemView.findViewById<TextView>(R.id.speed)
+            translateProgressContainer = itemView.findViewById(R.id.translate_progress_container)
+            translateProgressBar = itemView.findViewById(R.id.translate_progress_bar)
+            translateProgressText = itemView.findViewById(R.id.translate_progress_text)
 
             // TODO cancel on click listener when select items
             thumb.setOnClickListener(this)
@@ -850,6 +858,40 @@ class DownloadAdapter(scene: DownloadsScene, callback: DownloadAdapterCallback) 
                 downloadManager?.stopDownload(list[mCallback.positionInList(index)].gid)
             }
         }
+    }
+
+    private fun bindTranslateProgress(
+        holder: DownloadHolder,
+        info: DownloadInfo,
+        spiderInfo: SpiderInfo?
+    ) {
+        val context = mScene.ehContext ?: return
+        val snap = MangaTranslateQueueManager.getSnapshot(context, info, spiderInfo?.pages ?: 0)
+        if (snap.state == MangaTranslateQueueManager.TaskState.IDLE && snap.translatedCount <= 0) {
+            holder.translateProgressContainer.visibility = View.GONE
+            return
+        }
+
+        holder.translateProgressContainer.visibility = View.VISIBLE
+        val total = snap.totalPages
+        val maxVal = maxOf(total, snap.translatedCount, 1)
+        val indeterminate = snap.state == MangaTranslateQueueManager.TaskState.TRANSLATING && total <= 0
+        holder.translateProgressBar.isIndeterminate = indeterminate
+        if (!indeterminate) {
+            holder.translateProgressBar.max = maxVal
+            holder.translateProgressBar.progress = snap.translatedCount.coerceIn(0, maxVal)
+        }
+
+        val labelRes = when (snap.state) {
+            MangaTranslateQueueManager.TaskState.TRANSLATING -> R.string.download_ai_progress_translating
+            MangaTranslateQueueManager.TaskState.PAUSED_FOR_READER -> R.string.download_ai_progress_paused_reader
+            MangaTranslateQueueManager.TaskState.QUEUED -> R.string.download_ai_progress_queued
+            MangaTranslateQueueManager.TaskState.FAILED -> R.string.download_ai_progress_failed
+            MangaTranslateQueueManager.TaskState.DONE,
+            MangaTranslateQueueManager.TaskState.IDLE -> R.string.download_ai_progress_done
+        }
+        val displayTotal = if (total > 0) total else snap.translatedCount
+        holder.translateProgressText.text = context.getString(labelRes, snap.translatedCount, displayTotal)
     }
 
     companion object {

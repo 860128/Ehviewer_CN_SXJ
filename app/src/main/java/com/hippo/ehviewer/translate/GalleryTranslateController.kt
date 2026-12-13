@@ -334,6 +334,7 @@ class GalleryTranslateController(
                         val removed = store.clearGallery(provider.galleryKey)
                         provider.clearCache()
                         provider.notifyDataChanged()
+                        MangaTranslateQueueManager.notifyStoreChanged(activity.applicationContext, provider.galleryKey)
                         onStateChanged.run()
                         Toast.makeText(
                             activity,
@@ -446,17 +447,23 @@ class GalleryTranslateController(
                     }
                     activity.getString(resId, page + 1, sec)
                 }
-                val response = MangaTranslateClient.translateImage(serverUrl, tempFile, sourceLang) { call ->
-                    activeSingleCall = call
-                    if (destroyed.get()) {
-                        call.cancel()
+                MangaTranslateQueueManager.acquireReaderPriority()
+                val response = try {
+                    MangaTranslateClient.translateImage(serverUrl, tempFile, sourceLang) { call ->
+                        activeSingleCall = call
+                        if (destroyed.get()) {
+                            call.cancel()
+                        }
                     }
+                } finally {
+                    MangaTranslateQueueManager.releaseReaderPriority()
                 }
                 val isPartial = response.untranslatedBlocks > 0
                 if (isPrefetch && store.isPartialPage(provider.galleryKey, page)) {
                     partialRetriedPages.add(page)
                 }
                 store.saveTranslatedPage(provider.galleryKey, page, response.imageBytes, isPartial = isPartial)
+                MangaTranslateQueueManager.notifyStoreChanged(activity.applicationContext, provider.galleryKey)
                 succeededWithResult = response
 
                 runOnUi {
@@ -673,11 +680,16 @@ class GalleryTranslateController(
                                     firstError = "第 ${page + 1} 页原图未就绪"
                                 }
                             } else {
-                                val resp = MangaTranslateClient.translateImage(serverUrl, tempFile, sourceLang) { call ->
-                                    activeBatchCall = call
-                                    if (cancelFlag.get() || destroyed.get()) {
-                                        call.cancel()
+                                MangaTranslateQueueManager.acquireReaderPriority()
+                                val resp = try {
+                                    MangaTranslateClient.translateImage(serverUrl, tempFile, sourceLang) { call ->
+                                        activeBatchCall = call
+                                        if (cancelFlag.get() || destroyed.get()) {
+                                            call.cancel()
+                                        }
                                     }
+                                } finally {
+                                    MangaTranslateQueueManager.releaseReaderPriority()
                                 }
                                 store.saveTranslatedPage(
                                     provider.galleryKey,
@@ -685,6 +697,7 @@ class GalleryTranslateController(
                                     resp.imageBytes,
                                     isPartial = resp.untranslatedBlocks > 0
                                 )
+                                MangaTranslateQueueManager.notifyStoreChanged(activity.applicationContext, provider.galleryKey)
                                 doneCount++
                                 runOnUi {
                                     if (isActivityValid()) {
