@@ -59,6 +59,9 @@ class GalleryTranslateController(
     @Volatile
     private var activeBatchCall: Call? = null
 
+    @Volatile
+    private var lastConnectedServerUrl: String? = null
+
     private var activeMenuDialog: AlertDialog? = null
     private var activeSettingsDialog: AlertDialog? = null
     private var activeProgressDialog: ProgressDialog? = null
@@ -405,7 +408,8 @@ class GalleryTranslateController(
             return
         }
 
-        if (!isPrefetch) {
+        val displayHost = serverUrl.removePrefix("http://").removePrefix("https://")
+        if (!isPrefetch && lastConnectedServerUrl == serverUrl) {
             Toast.makeText(
                 activity,
                 activity.getString(R.string.gallery_translate_translating_page, page + 1),
@@ -437,6 +441,39 @@ class GalleryTranslateController(
                         }
                     }
                     return@execute
+                }
+
+                if (lastConnectedServerUrl != serverUrl) {
+                    startStatusTicker(OWNER_SINGLE) { sec ->
+                        activity.getString(R.string.gallery_translate_status_connecting, displayHost, sec)
+                    }
+                    val health = MangaTranslateClient.checkHealth(serverUrl)
+                    if (!health.reachable) {
+                        throw java.io.IOException(
+                            activity.getString(
+                                R.string.gallery_translate_connect_failed,
+                                displayHost,
+                                health.errorMessage ?: "unreachable"
+                            )
+                        )
+                    }
+                    if (!health.llmReady) {
+                        throw java.io.IOException(
+                            activity.getString(R.string.gallery_translate_connect_no_llm, displayHost)
+                        )
+                    }
+                    lastConnectedServerUrl = serverUrl
+                    if (!isPrefetch) {
+                        runOnUi {
+                            if (isActivityValid()) {
+                                Toast.makeText(
+                                    activity,
+                                    activity.getString(R.string.gallery_translate_connected_toast, displayHost, page + 1),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                        }
+                    }
                 }
 
                 startStatusTicker(OWNER_SINGLE) { sec ->
@@ -499,6 +536,9 @@ class GalleryTranslateController(
                 }
             } catch (e: Throwable) {
                 ExceptionUtils.throwIfFatal(e)
+                if (e is java.io.IOException) {
+                    lastConnectedServerUrl = null
+                }
                 clearStatusTicker(OWNER_SINGLE)
                 val cancelledByBatchOrDestroy = destroyed.get() || batchRunning.get()
                 if (!cancelledByBatchOrDestroy) {
@@ -831,6 +871,7 @@ class GalleryTranslateController(
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 val normalized = MangaTranslateClient.normalizeServerUrl(etUrl.text.toString())
                 Settings.putTranslateServerUrl(normalized)
+                lastConnectedServerUrl = null
                 val selectedLang = langValues.getOrElse(spLang.selectedItemPosition) { "auto" }
                 Settings.putTranslateSourceLang(selectedLang)
                 if (normalized.isNotEmpty()) {

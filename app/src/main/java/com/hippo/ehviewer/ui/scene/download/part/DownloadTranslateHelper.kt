@@ -45,11 +45,14 @@ object DownloadTranslateHelper {
 
     private fun enqueueAndToast(context: Context, gids: LongList) {
         MangaTranslateService.enqueueRange(context, gids)
-        Toast.makeText(
-            context,
-            context.getString(R.string.download_ai_translate_enqueued, gids.size()),
-            Toast.LENGTH_SHORT
-        ).show()
+        val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
+        val host = serverUrl.removePrefix("http://").removePrefix("https://")
+        val msg = if (host.isNotEmpty()) {
+            context.getString(R.string.download_ai_translate_enqueued_host, gids.size(), host)
+        } else {
+            context.getString(R.string.download_ai_translate_enqueued, gids.size())
+        }
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
     }
 
     @JvmStatic
@@ -102,6 +105,62 @@ object DownloadTranslateHelper {
 
     @JvmStatic
     fun showServerSettingsDialog(context: Context, onSaved: (() -> Unit)?) {
+        showServerSettingsDialogInternal(context, invokeOnEmpty = false, onSaved = onSaved)
+    }
+
+    @JvmStatic
+    fun showServerSettingsDialogFromSettings(context: Context, onSaved: Runnable?) {
+        showServerSettingsDialogInternal(context, invokeOnEmpty = true) {
+            onSaved?.run()
+        }
+    }
+
+    @JvmStatic
+    fun refreshSettingsPreferenceSummary(
+        fragment: androidx.preference.PreferenceFragmentCompat,
+        prefKey: String
+    ) {
+        val pref = fragment.findPreference<androidx.preference.Preference>(prefKey) ?: return
+        val ctx = fragment.context ?: return
+        val url = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
+        if (url.isEmpty()) {
+            pref.summary = ctx.getString(R.string.settings_ai_translate_summary_unset)
+            return
+        }
+        val host = url.removePrefix("http://").removePrefix("https://")
+        pref.summary = ctx.getString(R.string.settings_ai_translate_summary_checking, host)
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        IoThreadPoolExecutor.instance.execute {
+            val health = MangaTranslateClient.checkHealth(url)
+            mainHandler.post {
+                if (!fragment.isAdded) return@post
+                val currentCtx = fragment.context ?: return@post
+                val latestUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
+                if (latestUrl != url) return@post
+                val targetPref = fragment.findPreference<androidx.preference.Preference>(prefKey) ?: return@post
+                targetPref.summary = when {
+                    health.reachable && health.llmReady -> currentCtx.getString(
+                        R.string.settings_ai_translate_summary_connected,
+                        host
+                    )
+                    health.reachable -> currentCtx.getString(
+                        R.string.settings_ai_translate_summary_no_llm,
+                        host
+                    )
+                    else -> currentCtx.getString(
+                        R.string.settings_ai_translate_summary_offline,
+                        host
+                    )
+                }
+            }
+        }
+    }
+
+    private fun showServerSettingsDialogInternal(
+        context: Context,
+        invokeOnEmpty: Boolean,
+        onSaved: (() -> Unit)?
+    ) {
         val view: View = LayoutInflater.from(context).inflate(R.layout.dialog_translate_settings, null)
         val etUrl = view.findViewById<EditText>(R.id.et_translate_server_url)
         val spLang = view.findViewById<Spinner>(R.id.sp_translate_source_lang)
@@ -154,7 +213,7 @@ object DownloadTranslateHelper {
                 Settings.putTranslateServerUrl(normalized)
                 val selectedLang = langValues.getOrElse(spLang.selectedItemPosition) { "auto" }
                 Settings.putTranslateSourceLang(selectedLang)
-                if (normalized.isNotEmpty()) {
+                if (invokeOnEmpty || normalized.isNotEmpty()) {
                     onSaved?.invoke()
                 }
             }

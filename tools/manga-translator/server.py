@@ -2,6 +2,7 @@ import asyncio
 import ctypes
 import os
 import socket
+import time
 from typing import List, Optional
 
 import httpx
@@ -64,8 +65,16 @@ def _get_lan_ips() -> List[str]:
     return ips
 
 
+def _ts() -> str:
+    return time.strftime("%H:%M:%S")
+
+
+def _client_ip(request: Request) -> str:
+    return request.client.host if request.client else "unknown"
+
+
 @app.get("/health")
-async def health():
+async def health(request: Request):
     llm_ready = False
     try:
         async with httpx.AsyncClient(timeout=2.0) as client:
@@ -73,6 +82,11 @@ async def health():
             llm_ready = r.status_code == 200
     except Exception:
         llm_ready = False
+
+    client_ip = _client_ip(request)
+    if client_ip not in ("127.0.0.1", "::1"):
+        status_text = "Qwen4 已就绪" if llm_ready else "Qwen4 未就绪"
+        print(f"[{_ts()}] [连接检测] 手机 ({client_ip}) 已连上本机 · {status_text}", flush=True)
 
     return {
         "status": "ok",
@@ -106,9 +120,20 @@ async def translate_page(
     if not image_bytes:
         raise HTTPException(status_code=400, detail="Empty image file")
 
+    client_ip = _client_ip(request)
+    kb = max(1, len(image_bytes) // 1024)
+    print(
+        f"[{_ts()}] [收到手机请求] 来自 {client_ip} · 图片 {kb} KB · 语言={source_lang} · 画廊={gallery_key}",
+        flush=True,
+    )
+    if _translate_lock.locked():
+        print(f"[{_ts()}] [排队等待中] 上一页仍在处理，等待 GPU 释放...", flush=True)
+
     async with _translate_lock:
         if await request.is_disconnected():
+            print(f"[{_ts()}] [请求已取消] 手机 ({client_ip}) 在开始翻译前断开连接", flush=True)
             raise HTTPException(status_code=499, detail="Client disconnected before translation started")
+        print(f"[{_ts()}] [开始翻译] 正在 OCR 识图并调用 Qwen4 翻译（手机 {client_ip}）...", flush=True)
         _set_windows_stay_awake(True)
         try:
             out_bytes, block_count, elapsed_ms, untranslated_count = await asyncio.to_thread(
@@ -118,16 +143,25 @@ async def translate_page(
                 target_lang,
                 gallery_key,
             )
-        except httpx.ConnectError:
+            print(
+                f"[{_ts()}] [翻译完成] 已发回手机 ({client_ip}) · {block_count} 处气泡"
+                f"（未译 {untranslated_count}）· 耗时 {elapsed_ms / 1000.0:.1f}s",
+                flush=True,
+            )
+        except httpx.ConnectError as exc:
+            print(f"[{_ts()}] [翻译失败] 无法连接本地 Qwen4 模型: {exc}", flush=True)
             raise HTTPException(
                 status_code=503,
                 detail="Cannot connect to local Qwen4 model on 127.0.0.1:8080. Please start Qwen4-Local first.",
             )
         except PageUntranslatedError as exc:
+            print(f"[{_ts()}] [翻译失败] {exc}", flush=True)
             raise HTTPException(status_code=502, detail=str(exc))
         except ValueError as exc:
+            print(f"[{_ts()}] [翻译失败] {exc}", flush=True)
             raise HTTPException(status_code=400, detail=str(exc))
         except Exception as exc:
+            print(f"[{_ts()}] [翻译失败] {exc}", flush=True)
             raise HTTPException(status_code=500, detail=f"Translation error: {exc}")
         finally:
             _set_windows_stay_awake(False)
