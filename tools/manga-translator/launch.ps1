@@ -24,10 +24,12 @@ function Test-HttpOk([string]$Url) {
     }
 }
 
-function Test-PortBindable([int]$Port) {
+function Test-PortBindable([int]$Port, [switch]$AnyAddress) {
     $listener = $null
     try {
-        $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
+        $addr = if ($AnyAddress) { [System.Net.IPAddress]::Any } else { [System.Net.IPAddress]::Loopback }
+        $listener = [System.Net.Sockets.TcpListener]::new($addr, $Port)
+        $listener.Server.ExclusiveAddressUse = $true
         $listener.Start()
         return $true
     } catch {
@@ -123,9 +125,32 @@ if ($null -eq $llamaPort) {
 $env:QWEN4_CHAT_URL = "http://127.0.0.1:$llamaPort/v1/chat/completions"
 $env:QWEN4_HEALTH_URL = "http://127.0.0.1:$llamaPort/health"
 
+$existingSvcPort = $null
+foreach ($cand in @(8085, 18085, 18086, 28085)) {
+    try {
+        $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$cand/health" -TimeoutSec 2
+        if ($null -ne $resp -and $resp.PSObject.Properties["ocr_engine"]) {
+            $existingSvcPort = $cand
+            break
+        }
+    } catch {}
+}
+
+if ($null -ne $existingSvcPort) {
+    Write-Host ""
+    Write-Host "[2/2] 检测到漫画翻译服务已在 $existingSvcPort 端口运行，无需重复启动！"
+    Get-NetIPAddress -AddressFamily IPv4 |
+        Where-Object { $_.IPAddress -match '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)' } |
+        ForEach-Object {
+            Write-Host ("  -> http://" + $_.IPAddress + ":$existingSvcPort  (" + $_.InterfaceAlias + ")")
+        }
+    Write-Host ""
+    exit 0
+}
+
 $svcPort = $null
 foreach ($cand in @(8085, 18085, 18086, 28085)) {
-    if (Test-PortBindable $cand) {
+    if (Test-PortBindable $cand -AnyAddress) {
         $svcPort = $cand
         break
     }
