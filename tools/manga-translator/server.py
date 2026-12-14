@@ -15,6 +15,7 @@ _translate_lock = asyncio.Lock()
 
 MAX_UPLOAD_BYTES = int(os.environ.get("MANGA_MAX_UPLOAD_BYTES", str(20 * 1024 * 1024)))
 API_TOKEN = os.environ.get("MANGA_TOKEN", "").strip()
+SERVER_PORT = int(os.environ.get("MANGA_SERVER_PORT", "8085"))
 
 _ES_CONTINUOUS = 0x80000000
 _ES_SYSTEM_REQUIRED = 0x00000001
@@ -79,7 +80,7 @@ async def health():
         "auth_required": bool(API_TOKEN),
         "model": "Qwen4-35B-A3B-Uncensored",
         "ocr_engine": pipeline.ocr_engine_label(),
-        "lan_urls": [f"http://{ip}:8085" for ip in _get_lan_ips()],
+        "lan_urls": [f"http://{ip}:{SERVER_PORT}" for ip in _get_lan_ips()],
     }
 
 
