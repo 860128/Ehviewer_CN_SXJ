@@ -116,6 +116,7 @@ object MangaTranslateClient {
         imageFile: File,
         sourceLang: String = "auto",
         targetLang: String = "zh-CN",
+        galleryKey: String = "",
         onCallCreated: ((Call) -> Unit)? = null
     ): TranslateResponse {
         val baseUrl = normalizeServerUrl(rawServerUrl)
@@ -133,6 +134,11 @@ object MangaTranslateClient {
             .addFormDataPart("file", imageFile.name, fileBody)
             .addFormDataPart("source_lang", sourceLang)
             .addFormDataPart("target_lang", targetLang)
+            .apply {
+                if (galleryKey.isNotBlank()) {
+                    addFormDataPart("gallery_key", galleryKey)
+                }
+            }
             .build()
 
         val request = Request.Builder()

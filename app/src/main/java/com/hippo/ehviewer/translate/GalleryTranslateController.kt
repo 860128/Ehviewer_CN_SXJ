@@ -449,7 +449,12 @@ class GalleryTranslateController(
                 }
                 MangaTranslateQueueManager.acquireReaderPriority()
                 val response = try {
-                    MangaTranslateClient.translateImage(serverUrl, tempFile, sourceLang) { call ->
+                    MangaTranslateClient.translateImage(
+                        serverUrl,
+                        tempFile,
+                        sourceLang,
+                        galleryKey = provider.galleryKey
+                    ) { call ->
                         activeSingleCall = call
                         if (destroyed.get()) {
                             call.cancel()
@@ -682,7 +687,12 @@ class GalleryTranslateController(
                             } else {
                                 MangaTranslateQueueManager.acquireReaderPriority()
                                 val resp = try {
-                                    MangaTranslateClient.translateImage(serverUrl, tempFile, sourceLang) { call ->
+                                    MangaTranslateClient.translateImage(
+                        serverUrl,
+                        tempFile,
+                        sourceLang,
+                        galleryKey = provider.galleryKey
+                    ) { call ->
                                         activeBatchCall = call
                                         if (cancelFlag.get() || destroyed.get()) {
                                             call.cancel()

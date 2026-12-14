@@ -669,7 +669,12 @@ class MangaTranslateService : Service() {
                         IOUtils.closeQuietly(os)
                     }
                     if (!stopRequested.get() && !removedGids.contains(info.gid) && tempFile.isFile && tempFile.length() > 0L) {
-                        val resp = MangaTranslateClient.translateImage(serverUrl, tempFile, sourceLang) { call ->
+                        val resp = MangaTranslateClient.translateImage(
+                            serverUrl,
+                            tempFile,
+                            sourceLang,
+                            galleryKey = galleryKey
+                        ) { call ->
                             activeCall = call
                             if (stopRequested.get() || removedGids.contains(info.gid)) {
                                 call.cancel()
@@ -817,7 +822,12 @@ class MangaTranslateService : Service() {
             if (!tempFile.isFile || tempFile.length() <= 0L || stopRequested.get() || removedGids.contains(gid)) {
                 return PageOutcome(false)
             }
-            val resp = MangaTranslateClient.translateImage(serverUrl, tempFile, sourceLang) { call ->
+            val resp = MangaTranslateClient.translateImage(
+                serverUrl,
+                tempFile,
+                sourceLang,
+                galleryKey = galleryKey
+            ) { call ->
                 activeCall = call
                 if (stopRequested.get() || removedGids.contains(gid)) {
                     call.cancel()

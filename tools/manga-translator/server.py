@@ -89,6 +89,7 @@ async def translate_page(
     file: UploadFile = File(...),
     source_lang: str = Form("auto"),
     target_lang: str = Form("zh-CN"),
+    gallery_key: str = Form("_recent"),
     x_token: Optional[str] = Header(default=None),
 ):
     if API_TOKEN and (x_token or "").strip() != API_TOKEN:
@@ -114,6 +115,7 @@ async def translate_page(
                 image_bytes,
                 source_lang,
                 target_lang,
+                gallery_key,
             )
         except httpx.ConnectError:
             raise HTTPException(
