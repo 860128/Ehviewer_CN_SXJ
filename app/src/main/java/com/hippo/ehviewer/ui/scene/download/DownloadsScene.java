@@ -69,6 +69,7 @@ import com.hippo.ehviewer.callBack.DownloadSearchCallback;
 import com.hippo.ehviewer.client.EhConfig;
 import com.hippo.ehviewer.client.EhUtils;
 import com.hippo.ehviewer.dao.DownloadInfo;
+import com.hippo.ehviewer.download.DownloadFavoriteCountStore;
 import com.hippo.ehviewer.download.DownloadManager;
 import com.hippo.ehviewer.download.DownloadService;
 import com.hippo.ehviewer.event.SomethingNeedRefresh;
@@ -82,6 +83,7 @@ import com.hippo.ehviewer.ui.scene.download.part.DownloadAlbumImporter;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadArchiveImporter;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadBatchActions;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadChoiceListener;
+import com.hippo.ehviewer.ui.scene.download.part.DownloadFavoriteSyncController;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadGuideHelper;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadPaginationController;
 import com.hippo.ehviewer.ui.scene.download.part.DownloadRandomPicker;
@@ -130,6 +132,7 @@ public class DownloadsScene extends ToolbarScene
         DownloadBatchActions.Host, DownloadPaginationController.Host,
         DownloadGuideHelper.Host, DownloadChoiceListener.Host,
         DownloadRandomPickerDialog.Host, DownloadTagsSyncController.Host,
+        DownloadFavoriteSyncController.Host,
         MangaTranslateQueueManager.Listener {
 
     private static final String TAG = DownloadsScene.class.getSimpleName();
@@ -168,6 +171,8 @@ public class DownloadsScene extends ToolbarScene
     private final DownloadGuideHelper mGuideHelper = new DownloadGuideHelper(this);
     private final DownloadRandomPickerDialog mRandomPickerDialog = new DownloadRandomPickerDialog(this);
     private final DownloadTagsSyncController mTagsSyncController = new DownloadTagsSyncController(this);
+    private final DownloadFavoriteSyncController mFavoriteSyncController = new DownloadFavoriteSyncController(this);
+    private int mSortMode = DownloadFavoriteCountStore.SORT_MODE_TIME;
 
     /*---------------
      View life cycle
@@ -271,6 +276,7 @@ public class DownloadsScene extends ToolbarScene
         mDownloadManager = EhApplication.getDownloadManager(context);
         mDownloadManager.addDownloadInfoListener(this);
         mPaginationController.setCanPagination(Settings.getDownloadPagination());
+        mSortMode = Settings.getDownloadSortMode();
         if (savedInstanceState == null) {
             onInit();
         } else {
@@ -302,26 +308,42 @@ public class DownloadsScene extends ToolbarScene
         mActionFabDrawable = null;
     }
 
+    @Nullable
+    private List<DownloadInfo> applyActiveSort(@Nullable List<DownloadInfo> source) {
+        if (source == null) {
+            return null;
+        }
+        if (mSortMode == DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT) {
+            return DownloadFavoriteCountStore.sortByFavoriteCount(
+                    source,
+                    DownloadFavoriteCountStore.snapshot(getEHContext())
+            );
+        }
+        return source;
+    }
+
     @SuppressLint("NotifyDataSetChanged")
     public void updateForLabel() {
         if (null == mDownloadManager) {
             return;
         }
 
+        List<DownloadInfo> rawList;
         if (mLabel == null) {
-            mList = mDownloadManager.getDefaultDownloadInfoList();
+            rawList = mDownloadManager.getDefaultDownloadInfoList();
         } else {
-            mList = mDownloadManager.getLabelDownloadInfoList(mLabel);
-            if (mList == null) {
+            rawList = mDownloadManager.getLabelDownloadInfoList(mLabel);
+            if (rawList == null) {
                 mLabel = null;
-                mList = mDownloadManager.getDefaultDownloadInfoList();
+                rawList = mDownloadManager.getDefaultDownloadInfoList();
             }
         }
 
+        mBackList = rawList;
+        mList = applyActiveSort(rawList);
         if (mAdapter != null) {
             mAdapter.notifyDataSetChanged();
         }
-        mBackList = mList;
 //        filterByCategory();
         updateTitle();
         mPaginationController.updatePaginationIndicator();
@@ -331,15 +353,20 @@ public class DownloadsScene extends ToolbarScene
 
     @SuppressLint("StringFormatMatches")
     private void updateTitle() {
+        String title;
         try {
-            setTitle(getString(R.string.scene_download_title_new,
+            title = getString(R.string.scene_download_title_new,
                     mLabel != null ? mLabel : getString(R.string.default_download_label_name),
-                    Integer.toString(mList == null ? 0 : mList.size())));
+                    Integer.toString(mList == null ? 0 : mList.size()));
         } catch (Exception e) {
             Analytics.recordException(e);
-            setTitle(getString(R.string.scene_download_title_new,
-                    mLabel != null ? mLabel : getString(R.string.default_download_label_name)));
+            title = getString(R.string.scene_download_title_new,
+                    mLabel != null ? mLabel : getString(R.string.default_download_label_name));
         }
+        if (mSortMode == DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT) {
+            title = title + " · ♥";
+        }
+        setTitle(title);
     }
 
     private void onInit() {
@@ -584,6 +611,22 @@ public class DownloadsScene extends ToolbarScene
         MangaTranslateQueueManager.INSTANCE.addListener(this);
     }
 
+    @SuppressLint("NotifyDataSetChanged")
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (!isAdded()) {
+            return;
+        }
+        if (mSortMode == DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT
+                && (searchKey == null || searchKey.trim().isEmpty())) {
+            updateForLabel();
+            updateView();
+        } else if (mAdapter != null) {
+            mAdapter.notifyDataSetChanged();
+        }
+    }
+
     @Override
     public void onDestroyView() {
         super.onDestroyView();
@@ -593,6 +636,7 @@ public class DownloadsScene extends ToolbarScene
         mRandomPickerDialog.dismiss();
         mSearchController.destroy();
         mTagsSyncController.destroy();
+        mFavoriteSyncController.destroy();
         if (null != mRecyclerView) {
             mRecyclerView.stopScroll();
             mRecyclerView = null;
@@ -681,16 +725,31 @@ public class DownloadsScene extends ToolbarScene
                 mSearchController.gotoSearch(context, this, this);
                 return true;
             }
+            case R.id.action_download_sort_mode: {
+                showSortModeDialog();
+                return true;
+            }
             case R.id.action_sync_download_tags: {
                 showSyncTagsDialog();
+                return true;
+            }
+            case R.id.action_sync_favorite_counts: {
+                mFavoriteSyncController.show();
                 return true;
             }
             case R.id.action_ai_translate_manager: {
                 DownloadTranslateHelper.showTranslateManagerDialog(getEHContext());
                 return true;
             }
+            case R.id.sort_by_default: {
+                setDownloadSortMode(DownloadFavoriteCountStore.SORT_MODE_TIME);
+                return true;
+            }
+            case R.id.sort_by_favorite_count_desc: {
+                setDownloadSortMode(DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT);
+                return true;
+            }
             case R.id.all:
-            case R.id.sort_by_default:
             case R.id.download_done:
             case R.id.not_started:
             case R.id.waiting:
@@ -947,10 +1006,13 @@ public class DownloadsScene extends ToolbarScene
 
     @Override
     public void onAdd(@NonNull DownloadInfo info, @NonNull List<DownloadInfo> list, int position) {
-        if (mList != list) {
+        if (mBackList != list) {
             return;
         }
-        if (mAdapter != null) {
+        if (mSortMode == DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT
+                && (searchKey == null || searchKey.trim().isEmpty())) {
+            updateForLabel();
+        } else if (mList == list && mAdapter != null) {
             mAdapter.notifyItemInserted(position);
         }
         if (downloadLabelDraw != null) {
@@ -1025,10 +1087,13 @@ public class DownloadsScene extends ToolbarScene
 
     @Override
     public void onRemove(@NonNull DownloadInfo info, @NonNull List<DownloadInfo> list, int position) {
-        if (mList != list) {
+        if (mBackList != list) {
             return;
         }
-        if (mAdapter != null) {
+        if (mSortMode == DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT
+                && (searchKey == null || searchKey.trim().isEmpty())) {
+            updateForLabel();
+        } else if (mList == list && mAdapter != null) {
             mAdapter.notifyItemRemoved(listIndexInPage(position));
         }
         updateView();
@@ -1239,6 +1304,88 @@ public class DownloadsScene extends ToolbarScene
         mTagsSyncController.show();
     }
 
+    private void showSortModeDialog() {
+        Context context = getEHContext();
+        if (context == null) {
+            return;
+        }
+        final CharSequence[] items = new CharSequence[]{
+                getString(R.string.download_sort_mode_time),
+                getString(R.string.download_sort_mode_favorite)
+        };
+        new AlertDialog.Builder(context)
+                .setTitle(R.string.download_sort_mode_title)
+                .setSingleChoiceItems(items, mSortMode, (dialog, which) -> {
+                    dialog.dismiss();
+                    setDownloadSortMode(which);
+                })
+                .setNeutralButton(R.string.download_sync_fav_title, (dialog, which) -> {
+                    dialog.dismiss();
+                    mFavoriteSyncController.show();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void setDownloadSortMode(int mode) {
+        int normalized = mode == DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT
+                ? DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT
+                : DownloadFavoriteCountStore.SORT_MODE_TIME;
+        mSortMode = normalized;
+        Settings.putDownloadSortMode(normalized);
+        if (searchKey != null && !searchKey.trim().isEmpty()) {
+            mSearchController.startSearching();
+        } else {
+            mPaginationController.indexPage = 1;
+            updateForLabel();
+            updateView();
+        }
+        Context context = getEHContext();
+        if (context != null) {
+            if (normalized == DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT) {
+                boolean hasAnyCount = false;
+                List<DownloadInfo> targetList = mBackList != null ? mBackList : mList;
+                if (targetList != null && !targetList.isEmpty()) {
+                    Map<Long, Integer> counts = DownloadFavoriteCountStore.snapshot(context);
+                    for (DownloadInfo info : targetList) {
+                        Integer c = counts.get(info.gid);
+                        if (c != null && c >= 0) {
+                            hasAnyCount = true;
+                            break;
+                        }
+                    }
+                }
+                Toast.makeText(
+                        context,
+                        hasAnyCount
+                                ? R.string.download_sort_mode_favorite_toast
+                                : R.string.download_sort_mode_favorite_empty_hint,
+                        Toast.LENGTH_LONG
+                ).show();
+            } else {
+                Toast.makeText(context, R.string.download_sort_mode_time_toast, Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    @SuppressLint("NotifyDataSetChanged")
+    @Override
+    public void onFavoriteCountsUpdated() {
+        if (!isAdded()) {
+            return;
+        }
+        if (mSortMode == DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT) {
+            if (searchKey != null && !searchKey.trim().isEmpty()) {
+                mSearchController.startSearching();
+            } else {
+                updateForLabel();
+                updateView();
+            }
+        } else if (mAdapter != null) {
+            mAdapter.notifyDataSetChanged();
+        }
+    }
+
     @Override
     public void startAiTranslateSelection(@Nullable LongList gidList) {
         DownloadTranslateHelper.startTranslateSelection(getEHContext(), gidList);
@@ -1330,20 +1477,23 @@ public class DownloadsScene extends ToolbarScene
         }
     }
 
+    @SuppressLint("NotifyDataSetChanged")
     private void filterByCategory() {
         if (mBackList == null) {
             return;
         }
+        List<DownloadInfo> filtered;
         if (mSelectedCategory == EhUtils.ALL_CATEGORY) {
-            mList = new ArrayList<>(mBackList);
+            filtered = new ArrayList<>(mBackList);
         } else {
-            mList = new ArrayList<>();
+            filtered = new ArrayList<>();
             for (DownloadInfo info : mBackList) {
                 if (info.category == mSelectedCategory) {
-                    mList.add(info);
+                    filtered.add(info);
                 }
             }
         }
+        mList = applyActiveSort(filtered);
         if (mAdapter != null) {
             mAdapter.notifyDataSetChanged();
         }

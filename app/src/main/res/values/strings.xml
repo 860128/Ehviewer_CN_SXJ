@@ -1206,6 +1206,25 @@
     <string name="download_ai_progress_queued">AI Queued %1$d/%2$d</string>
     <string name="download_ai_progress_failed">AI Paused %1$d/%2$d</string>
     <string name="download_ai_progress_done">AI Translated %1$d/%2$d</string>
+    <string name="download_sort_mode_menu">Sort mode (Time / Favorites)</string>
+    <string name="download_sort_mode_title">Local Downloads Sort Mode</string>
+    <string name="download_sort_mode_time">By download time (Default)</string>
+    <string name="download_sort_mode_favorite">By favorite count (High → Low)</string>
+    <string name="download_sort_mode_time_toast">Sorted by download time</string>
+    <string name="download_sort_mode_favorite_toast">Sorted by favorite count</string>
+    <string name="download_sort_mode_favorite_empty_hint">Sorted by favorites (no local counts yet; tap \"Backfill favorite counts\")</string>
+    <string name="sort_by_favorite_count_desc">Favorite count descending</string>
+    <string name="download_sync_fav_title">Backfill favorite counts</string>
+    <string name="download_sync_fav_none_eligible">No eligible E-Hentai downloaded galleries found</string>
+    <string name="download_sync_fav_all_present_msg">All %1$d downloaded galleries already have local favorite counts.\n\nRe-fetch at a safe rate (~%2$d min) to refresh snapshots?</string>
+    <string name="download_sync_fav_refresh_all">Refresh all</string>
+    <string name="download_sync_fav_confirm_message">Found %1$d of %2$d downloaded galleries missing favorite counts.\n\nWill fetch at a safe rate (~2s/item, ~%3$d min). Already-fetched counts are saved immediately so you can cancel and resume anytime.</string>
+    <string name="download_sync_fav_start">Start backfill</string>
+    <string name="download_sync_fav_progress">Syncing favorite counts: %1$d / %2$d (%3$d synced, %4$d skipped/failed)</string>
+    <string name="download_sync_fav_done">Favorite count sync finished: %1$d synced, %2$d unavailable/failed</string>
+    <string name="download_sync_fav_cancelled">Sync paused: saved %1$d of %2$d checked (resumable)</string>
+    <string name="download_sync_fav_rate_limited">Rate limit detected; safely paused after saving %1$d items. Please resume later.</string>
+    <string name="download_sync_fav_stopped_errors">Stopped after consecutive network errors (saved %1$d items). Check network and resume.</string>
     <!-- TagSelectActivity -->
     <string name="tag_search_entrance">Tag Selector</string>
 </resources>

@@ -1118,5 +1118,24 @@
     <string name="download_ai_progress_queued">AI 排队中 %1$d/%2$d</string>
     <string name="download_ai_progress_failed">AI 暂停 %1$d/%2$d</string>
     <string name="download_ai_progress_done">AI 已译 %1$d/%2$d</string>
+    <string name="download_sort_mode_menu">排序方式（时间 / 心形数）</string>
+    <string name="download_sort_mode_title">本地下载排序方式</string>
+    <string name="download_sort_mode_time">按下载时间排序（默认）</string>
+    <string name="download_sort_mode_favorite">按心形收藏数排序（高 → 低）</string>
+    <string name="download_sort_mode_time_toast">已切换为：按下载时间排序</string>
+    <string name="download_sort_mode_favorite_toast">已切换为：按心形收藏数排序</string>
+    <string name="download_sort_mode_favorite_empty_hint">已切换为心形排序（暂无心形数据，可在菜单点击「补全本地心形数」）</string>
+    <string name="sort_by_favorite_count_desc">按心形收藏数降序</string>
+    <string name="download_sync_fav_title">补全本地心形数</string>
+    <string name="download_sync_fav_none_eligible">没有找到可同步的 E-Hentai 本地下载画廊</string>
+    <string name="download_sync_fav_all_present_msg">全部 %1$d 本已下载画廊均已有本地心形数。\n\n如需刷新最新数据，可按安全限速重新拉取（预计约 %2$d 分钟）。</string>
+    <string name="download_sync_fav_refresh_all">重新刷新全部</string>
+    <string name="download_sync_fav_confirm_message">发现 %1$d / %2$d 本已下载画廊缺少本地心形数。\n\n将以安全限速（约 2 秒/本，预计约 %3$d 分钟）逐本拉取详情页心形数，不重下图片；随时可取消，已拉取的会立即保存，下次支持断点续补。</string>
+    <string name="download_sync_fav_start">开始补全</string>
+    <string name="download_sync_fav_progress">正在补全心形数：%1$d / %2$d（已获取 %3$d，跳过/失败 %4$d）</string>
+    <string name="download_sync_fav_done">心形数补全完成：成功 %1$d 本，跳过/不可用 %2$d 本</string>
+    <string name="download_sync_fav_cancelled">已暂停补全：已保存 %1$d 本（共检查 %2$d 本），下次可继续</string>
+    <string name="download_sync_fav_rate_limited">检测到 E 站限流提示，已自动安全暂停并保存 %1$d 本，请稍后再续补</string>
+    <string name="download_sync_fav_stopped_errors">连续请求失败，已自动暂停并保存 %1$d 本，请检查网络后继续</string>
 
 </resources>

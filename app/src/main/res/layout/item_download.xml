@@ -69,6 +69,20 @@
                 android:layout_marginTop="2dp"/>
 
             <TextView
+                android:id="@+id/favorite_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_toRightOf="@id/rating"
+                android:layout_alignTop="@id/rating"
+                android:layout_alignBottom="@id/rating"
+                android:layout_marginStart="8dp"
+                android:gravity="center_vertical"
+                android:singleLine="true"
+                android:textColor="#E91E63"
+                android:textSize="11sp"
+                android:visibility="gone"/>
+
+            <TextView
                 android:id="@+id/category"
                 style="@style/CardMessage"
                 android:layout_width="wrap_content"

@@ -248,7 +248,11 @@ public class DownloadSearchController implements SearchBar.Helper, SearchBarMove
             recyclerView.setVisibility(View.GONE);
         }
 
-        DownloadListInfosExecutor executor = new DownloadListInfosExecutor(mHost.getBackList(), mHost.getDownloadManager());
+        DownloadListInfosExecutor executor = new DownloadListInfosExecutor(
+                mHost.getBackList(),
+                mHost.getDownloadManager(),
+                mHost.getEHContext()
+        );
 
         executor.setDownloadSearchingListener(mHost.getDownloadSearchCallback());
 

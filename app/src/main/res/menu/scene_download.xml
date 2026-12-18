@@ -123,6 +123,10 @@
                         android:title="@string/default_sort"
                         app:showAsAction="ifRoom"/>
                     <item
+                        android:id="@+id/sort_by_favorite_count_desc"
+                        android:title="@string/sort_by_favorite_count_desc"
+                        app:showAsAction="ifRoom"/>
+                    <item
                         android:id="@+id/sort_by_gallery_id_asc"
                         android:title="@string/sort_by_gallery_id_asc"
                         app:showAsAction="ifRoom"/>
@@ -197,8 +201,18 @@
       app:showAsAction="never"/>
 
     <item
+      android:id="@+id/action_download_sort_mode"
+      android:title="@string/download_sort_mode_menu"
+      app:showAsAction="never"/>
+
+    <item
       android:id="@+id/action_sync_download_tags"
       android:title="@string/download_sync_tags"
+      app:showAsAction="never"/>
+
+    <item
+      android:id="@+id/action_sync_favorite_counts"
+      android:title="@string/download_sync_fav_title"
       app:showAsAction="never"/>
 
     <item

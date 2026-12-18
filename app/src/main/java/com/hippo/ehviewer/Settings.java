@@ -1640,6 +1640,17 @@ public class Settings {
         return getBoolean(KEY_TRANSLATE_SHOW_STATUS_PILL, true);
     }
 
+    private static final String KEY_DOWNLOAD_SORT_MODE = "download_sort_mode";
+
+    public static int getDownloadSortMode() {
+        int mode = getInt(KEY_DOWNLOAD_SORT_MODE, 0);
+        return mode == 1 ? 1 : 0;
+    }
+
+    public static void putDownloadSortMode(int mode) {
+        putInt(KEY_DOWNLOAD_SORT_MODE, mode == 1 ? 1 : 0);
+    }
+
     public static void putTranslateShowStatusPill(boolean value) {
         putBoolean(KEY_TRANSLATE_SHOW_STATUS_PILL, value);
     }

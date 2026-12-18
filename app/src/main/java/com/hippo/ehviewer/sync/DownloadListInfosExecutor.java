@@ -9,11 +9,13 @@ import androidx.annotation.Nullable;
 
 import com.hippo.ehviewer.EhDB;
 import com.hippo.ehviewer.R;
+import com.hippo.ehviewer.Settings;
 import com.hippo.ehviewer.callBack.DownloadSearchCallback;
 import com.hippo.ehviewer.client.EhConfig;
 import com.hippo.ehviewer.client.EhTagDatabase;
 import com.hippo.ehviewer.client.EhUtils;
 import com.hippo.ehviewer.dao.DownloadInfo;
+import com.hippo.ehviewer.download.DownloadFavoriteCountStore;
 import com.hippo.ehviewer.download.DownloadManager;
 import com.hippo.ehviewer.spider.SpiderDen;
 import com.hippo.unifile.UniFile;
@@ -67,9 +69,13 @@ public class DownloadListInfosExecutor {
     }
 
     public DownloadListInfosExecutor(@Nullable List<DownloadInfo> mList, DownloadManager downloadManager) {
+        this(mList, downloadManager, null);
+    }
+
+    public DownloadListInfosExecutor(@Nullable List<DownloadInfo> mList, DownloadManager downloadManager, @Nullable Context context) {
         this.mList = mList;
         this.mSearchKey = "";
-        this.mContext = null;
+        this.mContext = context != null ? context.getApplicationContext() : null;
     }
 
     public void setDownloadSearchingListener(DownloadSearchCallback downloadSearchCallback) {
@@ -120,6 +126,14 @@ public class DownloadListInfosExecutor {
                 case R.id.sort_by_file_size_asc:
                 case R.id.sort_by_file_size_desc:
                     resultList = sortByType(id);
+                    break;
+                case R.id.sort_by_favorite_count_desc:
+                    resultList = mList == null
+                            ? new ArrayList<>()
+                            : DownloadFavoriteCountStore.sortByFavoriteCount(
+                                    mList,
+                                    DownloadFavoriteCountStore.snapshot(mContext)
+                            );
                     break;
                 case R.id.all_kind:
                 case R.id.misc:
@@ -400,6 +414,13 @@ public class DownloadListInfosExecutor {
             if (DownloadQueryMatcher.INSTANCE.matches(info, galleryTags, parsedQuery, translator)) {
                 cache.add(info);
             }
+        }
+
+        if (Settings.getDownloadSortMode() == DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT) {
+            return DownloadFavoriteCountStore.sortByFavoriteCount(
+                    cache,
+                    DownloadFavoriteCountStore.snapshot(mContext)
+            );
         }
 
         return cache;

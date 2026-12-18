@@ -48,6 +48,7 @@ import com.hippo.ehviewer.client.EhUtils.getCategory
 import com.hippo.ehviewer.client.EhUtils.getCategoryColor
 import com.hippo.ehviewer.client.EhUtils.getSuitableTitle
 import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.download.DownloadFavoriteCountStore
 import com.hippo.ehviewer.download.DownloadManager
 import com.hippo.ehviewer.download.DownloadService
 import com.hippo.ehviewer.gallery.A7ZipArchive
@@ -330,12 +331,24 @@ class DownloadAdapter(scene: DownloadsScene, callback: DownloadAdapterCallback) 
         }
 
         holder.state.setText(state)
+        if (!isImportedArchive(info) && !DownloadAlbumImporter.isLocalAlbum(info)) {
+            val favCount = DownloadFavoriteCountStore.get(mScene.ehContext, info.gid)
+            if (favCount >= 0) {
+                holder.favoriteCount.text = "♥ $favCount"
+                holder.favoriteCount.visibility = View.VISIBLE
+            } else {
+                holder.favoriteCount.visibility = View.GONE
+            }
+        } else {
+            holder.favoriteCount.visibility = View.GONE
+        }
     }
 
     @SuppressLint("SetTextI18n")
     private fun bindProgress(holder: DownloadHolder, info: DownloadInfo) {
         holder.uploader.setVisibility(View.GONE)
         holder.rating.setVisibility(View.GONE)
+        holder.favoriteCount.visibility = View.GONE
         holder.category.setVisibility(View.GONE)
         holder.readProgress.setVisibility(View.GONE)
         holder.state.setVisibility(View.GONE)
@@ -374,7 +387,7 @@ class DownloadAdapter(scene: DownloadsScene, callback: DownloadAdapterCallback) 
         x: Int,
         y: Int
     ): Boolean {
-        if (!DRAG_ENABLE) {
+        if (!DRAG_ENABLE || Settings.getDownloadSortMode() == DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT) {
             return false
         }
         // 检查是否点击在thumb上
@@ -762,6 +775,7 @@ class DownloadAdapter(scene: DownloadsScene, callback: DownloadAdapterCallback) 
         val title: TextView
         val uploader: TextView
         val rating: SimpleRatingView
+        val favoriteCount: TextView
         val category: TextView
         val readProgress: TextView
         val start: View
@@ -779,6 +793,7 @@ class DownloadAdapter(scene: DownloadsScene, callback: DownloadAdapterCallback) 
             title = itemView.findViewById<TextView>(R.id.title)
             uploader = itemView.findViewById<TextView>(R.id.uploader)
             rating = itemView.findViewById<SimpleRatingView>(R.id.rating)
+            favoriteCount = itemView.findViewById<TextView>(R.id.favorite_count)
             category = itemView.findViewById<TextView>(R.id.category)
             readProgress = itemView.findViewById<TextView>(R.id.read_progress)
             start = itemView.findViewById<View>(R.id.start)

@@ -88,6 +88,7 @@ import com.hippo.ehviewer.client.exception.NoHAtHClientException;
 import com.hippo.ehviewer.client.parser.RateGalleryParser;
 import com.hippo.ehviewer.dao.DownloadInfo;
 import com.hippo.ehviewer.dao.Filter;
+import com.hippo.ehviewer.download.DownloadFavoriteCountStore;
 import com.hippo.ehviewer.spider.SpiderQueen;
 import com.hippo.ehviewer.ui.CommonOperations;
 import com.hippo.ehviewer.ui.GalleryActivity;
@@ -1038,6 +1039,10 @@ public class GalleryDetailScene extends BaseScene implements View.OnClickListene
 
         mRatingText.setText(getAllRatingText(gd.rating, gd.ratingCount));
         mRating.setRating(gd.rating);
+
+        if (gd.gid > 0 && gd.favoriteCount >= 0) {
+            DownloadFavoriteCountStore.put(getEHContext(), gd.gid, gd.favoriteCount);
+        }
 
         if (resources != null) {
             mFavoredTimes.setText(resources.getString(R.string.favored_times, gd.favoriteCount));
