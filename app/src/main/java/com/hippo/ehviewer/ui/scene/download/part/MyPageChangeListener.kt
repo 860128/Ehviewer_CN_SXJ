@@ -25,7 +25,7 @@ import com.sxj.paginationlib.PaginationIndicator
  */
 class MyPageChangeListener(
     var indexPage: Int = 1,
-    var pageSize: Int = 1,
+    var pageSize: Int = 50,
     var isNeedInitPage: Boolean = false,
     var isDoNotScroll: Boolean = false,
     private var mAdapter: RecyclerView.Adapter<*>? = null,

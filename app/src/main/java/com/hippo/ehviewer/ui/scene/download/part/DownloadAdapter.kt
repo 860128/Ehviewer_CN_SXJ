@@ -219,10 +219,14 @@ class DownloadAdapter(scene: DownloadsScene, callback: DownloadAdapterCallback) 
 
             val spiderInfo = mCallback.spiderInfoMap!![info.gid]
 
-            if (spiderInfo != null) {
+            if (spiderInfo != null && spiderInfo.pages > 0) {
                 val startPage = spiderInfo.startPage + 1
-                val readText = startPage.toString() + "/" + spiderInfo.pages
+                val readText = "$startPage/${spiderInfo.pages}"
                 holder.readProgress.text = readText
+            } else if (info.pages > 0) {
+                holder.readProgress.text = "1/${info.pages}"
+            } else {
+                holder.readProgress.text = ""
             }
 
             val category = holder.category

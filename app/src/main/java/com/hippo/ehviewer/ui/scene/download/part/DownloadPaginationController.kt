@@ -45,7 +45,7 @@ class DownloadPaginationController(private val mHost: Host) {
     @JvmField
     var indexPage: Int = 1
     @JvmField
-    var pageSize: Int = 1
+    var pageSize: Int = 50
     var isCanPagination: Boolean = true
     @JvmField
     val paginationSize: Int = 500
