@@ -410,6 +410,9 @@ public class DownloadsScene extends ToolbarScene
         mPaginationController.indexPage = 1;
         updateForLabel();
         updateView();
+        if (enabled && mRecyclerView != null) {
+            mRecyclerView.scrollToPosition(0);
+        }
         if (enabled && (mList == null || mList.isEmpty())) {
             showTip(R.string.download_ai_translate_filter_empty, LENGTH_SHORT);
         }
@@ -782,6 +785,10 @@ public class DownloadsScene extends ToolbarScene
             }
             case R.id.action_sync_favorite_counts: {
                 mFavoriteSyncController.show();
+                return true;
+            }
+            case R.id.action_ai_translate_queue_filter: {
+                setAiTranslateFilter(!mAiTranslateFilter);
                 return true;
             }
             case R.id.action_ai_translate_manager: {

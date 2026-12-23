@@ -122,14 +122,50 @@ object DownloadTranslateHelper {
         items.add(context.getString(R.string.download_ai_translate_battery_guide))
         actions.add { showStandbyKeepAliveDialog(context) }
 
-        AlertDialog.Builder(context)
+        val density = context.resources.displayMetrics.density
+        val padH = (24 * density).toInt()
+        val padTop = (12 * density).toInt()
+        val padBottom = (12 * density).toInt()
+
+        val container = android.widget.LinearLayout(context).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+        }
+        val statusView = TextView(context).apply {
+            text = statusSummary
+            textSize = 14f
+            setPadding(padH, padTop, padH, padBottom)
+            setLineSpacing(0f, 1.2f)
+        }
+        val divider = View(context).apply {
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                (1 * density).toInt().coerceAtLeast(1)
+            )
+            setBackgroundColor(0x22000000)
+        }
+        val listView = android.widget.ListView(context).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_list_item_1, items)
+            dividerHeight = 0
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                android.widget.LinearLayout.LayoutParams.MATCH_PARENT,
+                android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+        container.addView(statusView)
+        container.addView(divider)
+        container.addView(listView)
+
+        val dialog = AlertDialog.Builder(context)
             .setTitle(R.string.download_ai_translate_menu)
-            .setMessage(statusSummary)
-            .setItems(items.toTypedArray()) { _, which ->
-                actions.getOrNull(which)?.invoke()
-            }
-            .setPositiveButton(android.R.string.ok, null)
-            .show()
+            .setView(container)
+            .setNegativeButton(android.R.string.cancel, null)
+            .create()
+
+        listView.setOnItemClickListener { _, _, which, _ ->
+            dialog.dismiss()
+            actions.getOrNull(which)?.invoke()
+        }
+        dialog.show()
     }
 
     @JvmStatic

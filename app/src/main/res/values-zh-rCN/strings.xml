@@ -1103,7 +1103,8 @@
     <string name="translate_service_pc_offloaded_text">电脑进度 %1$d/%2$d 页 · 队列 %3$d 本</string>
     <string name="translate_service_pulling_text">正在拉回已完成译图 %1$d/%2$d 页</string>
     <string name="download_ai_translate_selected">AI 批量翻译选中本子</string>
-    <string name="download_ai_translate_menu">AI 翻译队列与待机设置</string>
+    <string name="download_ai_translate_queue_menu">查看 AI 翻译队列（仅看队列本子）</string>
+    <string name="download_ai_translate_menu">AI 翻译设置与同步</string>
     <string name="download_ai_translate_enqueued">已将 %d 本加入后台 AI 翻译队列（正在自动搜索电脑…）</string>
     <string name="download_ai_translate_enqueued_host">已将 %1$d 本加入后台 AI 翻译（电脑：%2$s）</string>
     <string name="settings_ai_translate">WiFi AI 漫画翻译</string>

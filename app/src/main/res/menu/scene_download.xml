@@ -216,6 +216,11 @@
       app:showAsAction="never"/>
 
     <item
+      android:id="@+id/action_ai_translate_queue_filter"
+      android:title="@string/download_ai_translate_queue_menu"
+      app:showAsAction="never"/>
+
+    <item
       android:id="@+id/action_ai_translate_manager"
       android:title="@string/download_ai_translate_menu"
       app:showAsAction="never"/>

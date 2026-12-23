@@ -1191,7 +1191,8 @@
     <string name="translate_service_pc_offloaded_text">PC progress %1$d/%2$d · %3$d book(s)</string>
     <string name="translate_service_pulling_text">Pulling translated pages %1$d/%2$d</string>
     <string name="download_ai_translate_selected">AI Translate Selected</string>
-    <string name="download_ai_translate_menu">AI Translation Queue &amp; Settings</string>
+    <string name="download_ai_translate_queue_menu">View AI translation queue</string>
+    <string name="download_ai_translate_menu">AI translation settings &amp; sync</string>
     <string name="download_ai_translate_enqueued">Added %d book(s) to queue (auto-discovering PC…)</string>
     <string name="download_ai_translate_enqueued_host">Queued %1$d galleries for AI translation (PC: %2$s)</string>
     <string name="settings_ai_translate">WiFi AI Manga Translation</string>

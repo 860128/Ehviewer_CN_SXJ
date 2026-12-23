@@ -128,9 +128,13 @@ public class DownloadLabelDraw {
             } else {
                 label = labels.get(position);
             }
-            if (!ObjectUtils.equal(label, scene.mLabel)) {
+            if (!ObjectUtils.equal(label, scene.mLabel) || scene.isAiTranslateFilterActive()) {
                 scene.mLabel = label;
-                scene.updateForLabel();
+                if (scene.isAiTranslateFilterActive()) {
+                    scene.setAiTranslateFilter(false);
+                } else {
+                    scene.updateForLabel();
+                }
                 if (scene.searchKey != null && !scene.searchKey.isEmpty()) {
                     scene.startSearching();
                 } else {
@@ -179,9 +183,13 @@ public class DownloadLabelDraw {
             } else {
                 label = labels.get(position);
             }
-            if (!ObjectUtils.equal(label, scene.mLabel)) {
+            if (!ObjectUtils.equal(label, scene.mLabel) || scene.isAiTranslateFilterActive()) {
                 scene.mLabel = label;
-                scene.updateForLabel();
+                if (scene.isAiTranslateFilterActive()) {
+                    scene.setAiTranslateFilter(false);
+                } else {
+                    scene.updateForLabel();
+                }
                 if (scene.searchKey != null && !scene.searchKey.isEmpty()) {
                     scene.startSearching();
                 } else {
