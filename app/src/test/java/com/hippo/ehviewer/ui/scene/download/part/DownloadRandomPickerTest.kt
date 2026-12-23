@@ -128,4 +128,22 @@ class DownloadRandomPickerTest {
         assertEquals(3, pickedGids.size)
         assertTrue(pickedGids.containsAll(setOf(4L, 5L)))
     }
+
+    @Test
+    fun shouldRecordHistoryFiltersLocalImportsAndInvalidMetadata() {
+        val normal = makeInfo(200L, DownloadInfo.STATE_FINISH).apply { token = "abc123def0" }
+        val importedArchive = makeInfo(201L, DownloadInfo.STATE_FINISH, "content://archive/1").apply { token = "abc123def0" }
+        val localAlbum = makeInfo(202L, DownloadInfo.STATE_FINISH, "local-album:dir/1").apply { token = "local" }
+        val blankToken = makeInfo(203L, DownloadInfo.STATE_FINISH).apply { token = "  " }
+        val nullToken = makeInfo(204L, DownloadInfo.STATE_FINISH).apply { token = null }
+        val badGid = makeInfo(0L, DownloadInfo.STATE_FINISH).apply { token = "abc123def0" }
+
+        assertTrue(DownloadRandomPicker.shouldRecordHistory(normal))
+        assertFalse(DownloadRandomPicker.shouldRecordHistory(importedArchive))
+        assertFalse(DownloadRandomPicker.shouldRecordHistory(localAlbum))
+        assertFalse(DownloadRandomPicker.shouldRecordHistory(blankToken))
+        assertFalse(DownloadRandomPicker.shouldRecordHistory(nullToken))
+        assertFalse(DownloadRandomPicker.shouldRecordHistory(badGid))
+        assertFalse(DownloadRandomPicker.shouldRecordHistory(null))
+    }
 }

@@ -48,6 +48,14 @@ object DownloadRandomPicker {
         return info != null && info.archiveUri != null && info.archiveUri.startsWith("content://")
     }
 
+    @JvmStatic
+    fun shouldRecordHistory(info: DownloadInfo?): Boolean {
+        if (info == null || info.gid <= 0L || info.token.isNullOrBlank()) {
+            return false
+        }
+        return !isImportedArchive(info) && !DownloadAlbumImporter.isLocalAlbum(info)
+    }
+
     fun isLocallyDownloaded(info: DownloadInfo?): Boolean {
         if (info == null) {
             return false

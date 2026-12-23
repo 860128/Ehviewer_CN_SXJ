@@ -63,6 +63,7 @@ import com.hippo.easyrecyclerview.HandlerDrawable;
 import com.hippo.easyrecyclerview.MarginItemDecoration;
 import com.hippo.ehviewer.Analytics;
 import com.hippo.ehviewer.EhApplication;
+import com.hippo.ehviewer.EhDB;
 import com.hippo.ehviewer.R;
 import com.hippo.ehviewer.Settings;
 import com.hippo.ehviewer.callBack.DownloadSearchCallback;
@@ -922,6 +923,9 @@ public class DownloadsScene extends ToolbarScene
             intent.setData(archiveUri);
         } else {
             // This is a normal download, use ACTION_EH
+            if (DownloadRandomPicker.shouldRecordHistory(downloadInfo)) {
+                EhDB.putHistoryInfo(downloadInfo);
+            }
             intent.setAction(GalleryActivity.ACTION_EH);
             intent.putExtra(GalleryActivity.KEY_GALLERY_INFO, downloadInfo);
         }
