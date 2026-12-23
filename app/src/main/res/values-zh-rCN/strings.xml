@@ -1114,6 +1114,10 @@
     <string name="download_ai_translate_stopped_toast">已停止后台 AI 翻译</string>
     <string name="download_ai_translate_sync_pc">同步 / 拉回电脑已翻好的漫画</string>
     <string name="download_ai_translate_syncing_toast">正在检查电脑翻译队列…</string>
+    <string name="download_ai_translate_filter_show">仅看 AI 翻译队列中的漫画（%d 本）</string>
+    <string name="download_ai_translate_filter_exit">退出 AI 翻译筛选（返回全部下载）</string>
+    <string name="download_ai_translate_filter_title">AI 翻译队列</string>
+    <string name="download_ai_translate_filter_empty">当前 AI 翻译队列里没有漫画</string>
     <string name="download_ai_translate_battery_guide">待机不断连：系统省电策略设置</string>
     <string name="download_ai_translate_open_battery_settings">打开系统省电设置</string>
     <string name="download_ai_translate_open_settings_failed">无法直接打开电池设置页</string>

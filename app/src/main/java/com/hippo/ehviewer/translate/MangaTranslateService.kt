@@ -401,13 +401,16 @@ class MangaTranslateService : Service() {
         var completedBooks = 0
         var newlyTranslatedPages = 0
         var abortedByConnectionError: String? = null
+        val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
 
         try {
-            val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
             if (serverUrl.isEmpty()) {
                 abortedByConnectionError = getString(R.string.translate_service_no_server)
             } else {
                 val health = MangaTranslateClient.checkHealth(serverUrl)
+                if (health.reachable) {
+                    MangaTranslateQueueManager.setLastPauseReason(applicationContext, null)
+                }
                 if (health.reachable && health.queueSupported) {
                     val outcome = runPcQueueWorkflow(serverUrl, store, dm)
                     completedBooks = outcome.completedBooks
@@ -432,15 +435,22 @@ class MangaTranslateService : Service() {
 
             when {
                 stopRequested.get() -> {
-                    // User requested stop
+                    MangaTranslateQueueManager.setLastPauseReason(applicationContext, null)
                 }
                 abortedByConnectionError != null -> {
+                    val recorded = if (serverUrl.isNotEmpty()) {
+                        "$abortedByConnectionError ($serverUrl)"
+                    } else {
+                        abortedByConnectionError
+                    }
+                    MangaTranslateQueueManager.setLastPauseReason(applicationContext, recorded)
                     showFinishedNotification(
                         getString(R.string.translate_service_paused_title),
                         getString(R.string.translate_service_paused_text, abortedByConnectionError)
                     )
                 }
                 completedBooks > 0 || newlyTranslatedPages > 0 -> {
+                    MangaTranslateQueueManager.setLastPauseReason(applicationContext, null)
                     showFinishedNotification(
                         getString(R.string.translate_service_done_title),
                         getString(R.string.translate_service_done_text, completedBooks, newlyTranslatedPages)

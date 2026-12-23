@@ -58,6 +58,7 @@ object MangaTranslateQueueManager {
     private const val PREF_NAME = "manga_translate_queue"
     private const val KEY_PENDING_GIDS = "pending_gids"
     private const val KEY_PC_ACTIVE_GIDS = "pc_active_gids"
+    private const val KEY_LAST_PAUSE_REASON = "last_pause_reason"
     private const val PC_SYNC_DEBOUNCE_MS = 10_000L
 
     private val queueLock = Any()
@@ -112,6 +113,7 @@ object MangaTranslateQueueManager {
         val active = activeGid
         val pendingCount = getQueuedGids(context).size
         val pcActiveCount = getPcActiveGids(context).size
+        val pauseReason = getLastPauseReason(context)
         if (!serviceRunning.get() && pendingCount == 0 && pcActiveCount == 0) {
             return null
         }
@@ -130,10 +132,62 @@ object MangaTranslateQueueManager {
                 "正在翻译：$activeTitle（${live.translatedCount}/${maxOf(live.totalPages, live.translatedCount)} 页，队列 $pendingCount 本）"
             serviceRunning.get() ->
                 "后台翻译准备中（队列 $pendingCount 本）"
-            pendingCount > 0 ->
-                "队列已暂停：剩余 $pendingCount 本待翻译"
+            pendingCount > 0 -> {
+                val base = "队列已暂停：剩余 $pendingCount 本待翻译"
+                if (!pauseReason.isNullOrBlank()) "$base\n原因：$pauseReason" else base
+            }
             else -> null
         }
+    }
+
+    fun setLastPauseReason(context: Context, reason: String?) {
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        if (reason.isNullOrBlank()) {
+            prefs.edit().remove(KEY_LAST_PAUSE_REASON).apply()
+        } else {
+            prefs.edit().putString(KEY_LAST_PAUSE_REASON, reason.trim()).apply()
+        }
+    }
+
+    fun getLastPauseReason(context: Context): String? {
+        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_LAST_PAUSE_REASON, null)?.takeIf { it.isNotBlank() }
+    }
+
+    @JvmStatic
+    fun getAllTrackedGids(context: Context?): List<Long> {
+        if (context == null) return emptyList()
+        val pending = getQueuedGids(context)
+        val pcActive = getPcActiveGids(context)
+        val liveActive = liveStates.entries
+            .filter { (_, lp) ->
+                lp.state == TaskState.QUEUED ||
+                    lp.state == TaskState.UPLOADING_TO_PC ||
+                    lp.state == TaskState.PC_PROCESSING ||
+                    lp.state == TaskState.PULLING_FROM_PC ||
+                    lp.state == TaskState.TRANSLATING ||
+                    lp.state == TaskState.PAUSED_FOR_READER ||
+                    lp.state == TaskState.FAILED
+            }
+            .map { it.key }
+        return mergeTrackedGidLists(pending, pcActive, liveActive)
+    }
+
+    internal fun mergeTrackedGidLists(
+        pending: Collection<Long>,
+        pcActive: Collection<Long>,
+        liveActive: Collection<Long>
+    ): List<Long> {
+        val result = ArrayList<Long>()
+        val seen = HashSet<Long>()
+        for (source in listOf(pending, pcActive, liveActive)) {
+            for (gid in source) {
+                if (gid > 0L && seen.add(gid)) {
+                    result.add(gid)
+                }
+            }
+        }
+        return result
     }
 
     fun resolveGalleryKey(info: DownloadInfo): String {

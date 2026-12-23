@@ -159,6 +159,7 @@ public class DownloadsScene extends ToolbarScene
     private DownloadManager mDownloadManager;
     @Nullable
     public String mLabel;
+    private boolean mAiTranslateFilter = false;
     @Nullable
     private List<DownloadInfo> mList;
     @Nullable
@@ -330,6 +331,28 @@ public class DownloadsScene extends ToolbarScene
         }
 
         List<DownloadInfo> rawList;
+        if (mAiTranslateFilter) {
+            List<Long> trackedGids = MangaTranslateQueueManager.getAllTrackedGids(getEHContext());
+            rawList = new ArrayList<>(trackedGids.size());
+            for (Long gid : trackedGids) {
+                if (gid == null || gid <= 0L) {
+                    continue;
+                }
+                DownloadInfo info = mDownloadManager.getDownloadInfo(gid);
+                if (info != null) {
+                    rawList.add(info);
+                }
+            }
+            mBackList = rawList;
+            mList = new ArrayList<>(rawList);
+            if (mAdapter != null) {
+                mAdapter.notifyDataSetChanged();
+            }
+            updateTitle();
+            mPaginationController.updatePaginationIndicator();
+            mPaginationController.queryUnreadSpiderInfo();
+            return;
+        }
         if (mLabel == null) {
             rawList = mDownloadManager.getDefaultDownloadInfoList();
         } else {
@@ -355,19 +378,41 @@ public class DownloadsScene extends ToolbarScene
     @SuppressLint("StringFormatMatches")
     private void updateTitle() {
         String title;
+        String labelName = mAiTranslateFilter
+                ? getString(R.string.download_ai_translate_filter_title)
+                : (mLabel != null ? mLabel : getString(R.string.default_download_label_name));
         try {
             title = getString(R.string.scene_download_title_new,
-                    mLabel != null ? mLabel : getString(R.string.default_download_label_name),
+                    labelName,
                     Integer.toString(mList == null ? 0 : mList.size()));
         } catch (Exception e) {
             Analytics.recordException(e);
-            title = getString(R.string.scene_download_title_new,
-                    mLabel != null ? mLabel : getString(R.string.default_download_label_name));
+            title = getString(R.string.scene_download_title_new, labelName);
         }
-        if (mSortMode == DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT) {
+        if (!mAiTranslateFilter && mSortMode == DownloadFavoriteCountStore.SORT_MODE_FAVORITE_COUNT) {
             title = title + " · ♥";
         }
         setTitle(title);
+    }
+
+    public boolean isAiTranslateFilterActive() {
+        return mAiTranslateFilter;
+    }
+
+    public void setAiTranslateFilter(boolean enabled) {
+        if (mAiTranslateFilter == enabled) {
+            return;
+        }
+        mAiTranslateFilter = enabled;
+        if (enabled) {
+            searchKey = null;
+        }
+        mPaginationController.indexPage = 1;
+        updateForLabel();
+        updateView();
+        if (enabled && (mList == null || mList.isEmpty())) {
+            showTip(R.string.download_ai_translate_filter_empty, LENGTH_SHORT);
+        }
     }
 
     private void onInit() {
@@ -740,7 +785,11 @@ public class DownloadsScene extends ToolbarScene
                 return true;
             }
             case R.id.action_ai_translate_manager: {
-                DownloadTranslateHelper.showTranslateManagerDialog(getEHContext());
+                DownloadTranslateHelper.showTranslateManagerDialog(
+                        getEHContext(),
+                        mAiTranslateFilter,
+                        this::setAiTranslateFilter
+                );
                 return true;
             }
             case R.id.sort_by_default: {
@@ -833,6 +882,8 @@ public class DownloadsScene extends ToolbarScene
 
         if (mRecyclerView != null && mRecyclerView.isInCustomChoice()) {
             mRecyclerView.outOfCustomChoiceMode();
+        } else if (mAiTranslateFilter) {
+            setAiTranslateFilter(false);
         } else {
             super.onBackPressed();
         }
@@ -1401,6 +1452,15 @@ public class DownloadsScene extends ToolbarScene
     public void onTranslateStateChanged(long gid) {
         if (!isAdded() || mAdapter == null) {
             return;
+        }
+        if (mAiTranslateFilter) {
+            List<Long> tracked = MangaTranslateQueueManager.getAllTrackedGids(getEHContext());
+            int curSize = mList == null ? 0 : mList.size();
+            if (tracked.size() != curSize) {
+                updateForLabel();
+                updateView();
+                return;
+            }
         }
         if (gid > 0L && mList != null) {
             for (int i = 0, n = mList.size(); i < n; i++) {

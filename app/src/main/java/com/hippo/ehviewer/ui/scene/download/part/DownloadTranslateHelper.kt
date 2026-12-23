@@ -28,6 +28,10 @@ import com.hippo.util.IoThreadPoolExecutor
  */
 object DownloadTranslateHelper {
 
+    fun interface FilterToggleCallback {
+        fun onToggle(enabled: Boolean)
+    }
+
     @JvmStatic
     fun startTranslateSelection(context: Context?, gids: LongList?) {
         if (context == null || gids == null || gids.isEmpty) {
@@ -57,11 +61,21 @@ object DownloadTranslateHelper {
 
     @JvmStatic
     fun showTranslateManagerDialog(context: Context?) {
+        showTranslateManagerDialog(context, false, null)
+    }
+
+    @JvmStatic
+    fun showTranslateManagerDialog(
+        context: Context?,
+        filterActive: Boolean,
+        filterCallback: FilterToggleCallback?
+    ) {
         if (context == null) return
         val statusSummary = MangaTranslateQueueManager.getCurrentStatusSummary(context)
             ?: context.getString(R.string.download_ai_translate_status_idle)
         val queuedCount = MangaTranslateQueueManager.getQueuedGids(context).size
         val pcActiveCount = MangaTranslateQueueManager.getPcActiveGids(context).size
+        val trackedCount = MangaTranslateQueueManager.getAllTrackedGids(context).size
         val running = MangaTranslateQueueManager.isRunning()
         val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
         val serverHost = if (serverUrl.isNotEmpty()) {
@@ -72,6 +86,16 @@ object DownloadTranslateHelper {
 
         val items = mutableListOf<CharSequence>()
         val actions = mutableListOf<() -> Unit>()
+
+        if (filterCallback != null) {
+            if (filterActive) {
+                items.add(context.getString(R.string.download_ai_translate_filter_exit))
+                actions.add { filterCallback.onToggle(false) }
+            } else if (trackedCount > 0) {
+                items.add(context.getString(R.string.download_ai_translate_filter_show, trackedCount))
+                actions.add { filterCallback.onToggle(true) }
+            }
+        }
 
         if (serverUrl.isNotEmpty()) {
             items.add(context.getString(R.string.download_ai_translate_sync_pc))

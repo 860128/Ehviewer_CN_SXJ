@@ -1202,6 +1202,10 @@
     <string name="download_ai_translate_stopped_toast">Stopped background AI translation</string>
     <string name="download_ai_translate_sync_pc">Sync / Pull completed books from PC</string>
     <string name="download_ai_translate_syncing_toast">Checking PC translation queue…</string>
+    <string name="download_ai_translate_filter_show">Filter AI translation queue (%d)</string>
+    <string name="download_ai_translate_filter_exit">Exit AI queue filter (show all)</string>
+    <string name="download_ai_translate_filter_title">AI Translate Queue</string>
+    <string name="download_ai_translate_filter_empty">No books in AI translation queue</string>
     <string name="download_ai_translate_battery_guide">Standby keep-alive &amp; battery optimization</string>
     <string name="download_ai_translate_open_battery_settings">Open system settings</string>
     <string name="download_ai_translate_open_settings_failed">Unable to open battery settings</string>

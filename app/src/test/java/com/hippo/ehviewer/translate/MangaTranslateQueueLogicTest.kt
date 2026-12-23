@@ -50,4 +50,14 @@ class MangaTranslateQueueLogicTest {
         val jobWithoutGid = jobWithGid.copy(gid = -1L, galleryKey = "eh_888999")
         assertEquals(888999L, MangaTranslateQueueManager.resolveGidForPcJob(jobWithoutGid))
     }
+
+    @Test
+    fun mergeTrackedGidLists_preservesOrderAndDeduplicates() {
+        val merged = MangaTranslateQueueManager.mergeTrackedGidLists(
+            pending = listOf(101L, 202L, -1L),
+            pcActive = listOf(202L, 303L),
+            liveActive = listOf(303L, 404L, 101L)
+        )
+        assertEquals(listOf(101L, 202L, 303L, 404L), merged)
+    }
 }
