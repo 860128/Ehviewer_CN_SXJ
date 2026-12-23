@@ -14,6 +14,12 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from rapidocr_onnxruntime import RapidOCR
 
+try:
+    from vision_b import ComicTextDetectorOnnx, LamaInpainterOnnx
+except Exception:
+    ComicTextDetectorOnnx = None
+    LamaInpainterOnnx = None
+
 LLM_CHAT_URL = os.environ.get("QWEN4_CHAT_URL", "http://127.0.0.1:8080/v1/chat/completions")
 LLM_HEALTH_URL = os.environ.get("QWEN4_HEALTH_URL", "http://127.0.0.1:8080/health")
 
@@ -981,6 +987,8 @@ class MangaTranslatorPipeline:
         self._glossary_mtime: Optional[float] = None
         self._glossary_entries: List[Tuple[str, str]] = []
         self._context_memory = _ContextMemory()
+        self._ctd = ComicTextDetectorOnnx() if ComicTextDetectorOnnx is not None else None
+        self._lama = LamaInpainterOnnx() if LamaInpainterOnnx is not None else None
 
     def _load_skill_prompt(self) -> str:
         try:
@@ -1036,11 +1044,21 @@ class MangaTranslatorPipeline:
         return matched
 
     def ocr_engine_label(self) -> str:
+        parts: List[str] = []
+        if self._ctd is not None and self._ctd.is_available():
+            lbl = self._ctd.status_label()
+            if lbl:
+                parts.append(lbl)
         if self._manga_ocr is not None:
-            return "manga-ocr(CPU)+rapidocr"
-        if self._manga_ocr_failed:
-            return "rapidocr"
-        return "manga-ocr(lazy-CPU)+rapidocr"
+            parts.append("manga-ocr(CPU)")
+        elif not self._manga_ocr_failed:
+            parts.append("manga-ocr(lazy-CPU)")
+        parts.append("rapidocr")
+        if self._lama is not None and self._lama.is_available():
+            lbl = self._lama.status_label()
+            if lbl:
+                parts.append(lbl)
+        return "+".join(parts)
 
     def _get_manga_ocr(self):
         if self._manga_ocr is not None:
@@ -1073,37 +1091,20 @@ class MangaTranslatorPipeline:
         return font
 
     def detect_and_group(self, img_bgr: np.ndarray, source_lang: str) -> List[BubbleGroup]:
-        h_img, w_img = img_bgr.shape[:2]
-        result, _ = self.rapid_ocr(img_bgr)
-        if not result:
-            return []
+        groups, _ = self.detect_and_group_with_mask(img_bgr, source_lang)
+        return groups
 
-        boxes: List[TextBox] = []
-        for item in result:
-            poly, text, score = item[0], item[1], float(item[2])
-            xs = [int(round(pt[0])) for pt in poly]
-            ys = [int(round(pt[1])) for pt in poly]
-            x1 = max(0, min(xs))
-            y1 = max(0, min(ys))
-            x2 = min(w_img, max(xs))
-            y2 = min(h_img, max(ys))
-            if (x2 - x1) < 12 or (y2 - y1) < 12:
-                continue
-            clean_text = str(text or "").strip()
-            if (x2 - x1) * (y2 - y1) < 180 and not _is_meaningful_text(clean_text):
-                continue
-            boxes.append(TextBox(x1, y1, x2, y2, clean_text, score))
-
+    def _cluster_rapid_boxes(
+        self,
+        boxes: List[TextBox],
+        gray: np.ndarray,
+        region_labels: Optional[np.ndarray],
+    ) -> List[BubbleGroup]:
         if not boxes:
             return []
-
         n = len(boxes)
-        # Two boxes that sit in *different* enclosed light regions belong to different bubbles even if
-        # they are geometrically close. Unknown (0) or shared regions fall back to geometric + panel border rules.
-        gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
         try:
-            region_labels = _light_region_labels(gray)
-            box_regions = [_box_region_label(region_labels, b) for b in boxes]
+            box_regions = [_box_region_label(region_labels, b) for b in boxes] if region_labels is not None else [0] * n
         except Exception:
             box_regions = [0] * n
         visited = [False] * n
@@ -1138,6 +1139,122 @@ class MangaTranslatorPipeline:
             grp = BubbleGroup(boxes=cluster, region_label=dom_label)
             grp.recompute_bounds()
             groups.append(grp)
+        return groups
+
+    def detect_and_group_with_mask(
+        self, img_bgr: np.ndarray, source_lang: str
+    ) -> Tuple[List[BubbleGroup], Optional[np.ndarray]]:
+        h_img, w_img = img_bgr.shape[:2]
+
+        ctd_blocks = []
+        seg_mask: Optional[np.ndarray] = None
+        if self._ctd is not None and self._ctd.is_available():
+            try:
+                t_ctd = time.perf_counter()
+                ctd_blocks, raw_seg = self._ctd.detect(img_bgr)
+                if raw_seg is not None and int(cv2.countNonZero(raw_seg)) > 0:
+                    seg_mask = raw_seg
+                _log(
+                    f"[CTD检测] 检出 {len(ctd_blocks)} 处漫画文本块"
+                    f"（掩码像素 {int(cv2.countNonZero(raw_seg)) if raw_seg is not None else 0} · "
+                    f"{time.perf_counter() - t_ctd:.2f}s）"
+                )
+            except Exception as exc:
+                _log(f"[警告] CTD 检测异常，回退 RapidOCR：{exc}")
+                ctd_blocks = []
+                seg_mask = None
+
+        result, _ = self.rapid_ocr(img_bgr)
+        boxes: List[TextBox] = []
+        if result:
+            for item in result:
+                poly, text, score = item[0], item[1], float(item[2])
+                xs = [int(round(pt[0])) for pt in poly]
+                ys = [int(round(pt[1])) for pt in poly]
+                x1 = max(0, min(xs))
+                y1 = max(0, min(ys))
+                x2 = min(w_img, max(xs))
+                y2 = min(h_img, max(ys))
+                if (x2 - x1) < 12 or (y2 - y1) < 12:
+                    continue
+                clean_text = str(text or "").strip()
+                if (x2 - x1) * (y2 - y1) < 180 and not _is_meaningful_text(clean_text):
+                    continue
+                boxes.append(TextBox(x1, y1, x2, y2, clean_text, score))
+
+        if not boxes and not ctd_blocks:
+            return [], seg_mask
+
+        # Two boxes that sit in *different* enclosed light regions belong to different bubbles even if
+        # they are geometrically close. Unknown (0) or shared regions fall back to geometric + panel border rules.
+        gray = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY)
+        try:
+            region_labels = _light_region_labels(gray)
+        except Exception:
+            region_labels = None
+
+        groups: List[BubbleGroup] = []
+        if ctd_blocks:
+            used_rapid = [False] * len(boxes)
+            for blk in ctd_blocks:
+                blk_area = float(max(1, blk.w * blk.h))
+                matched_boxes: List[TextBox] = []
+                for idx, rb in enumerate(boxes):
+                    if used_rapid[idx]:
+                        continue
+                    ix1 = max(blk.x1, rb.x1)
+                    iy1 = max(blk.y1, rb.y1)
+                    ix2 = min(blk.x2, rb.x2)
+                    iy2 = min(blk.y2, rb.y2)
+                    inter = max(0, ix2 - ix1) * max(0, iy2 - iy1)
+                    rb_area = float(max(1, rb.w * rb.h))
+                    rcx = (rb.x1 + rb.x2) * 0.5
+                    rcy = (rb.y1 + rb.y2) * 0.5
+                    inside = (blk.x1 - 4 <= rcx <= blk.x2 + 4) and (blk.y1 - 4 <= rcy <= blk.y2 + 4)
+                    if (inter / min(rb_area, blk_area)) >= 0.45 or inside:
+                        used_rapid[idx] = True
+                        matched_boxes.append(rb)
+
+                if matched_boxes:
+                    grp = BubbleGroup(boxes=matched_boxes)
+                    grp.recompute_bounds()
+                    # If CTD detected a noticeably larger block containing extra text strokes, keep CTD bounds for MangaOcr.
+                    if seg_mask is not None:
+                        sub_seg = seg_mask[blk.y1 : blk.y2, blk.x1 : blk.x2]
+                        if sub_seg.size > 0 and (np.count_nonzero(sub_seg) / float(sub_seg.size)) >= 0.015:
+                            grp.x1 = min(grp.x1, blk.x1)
+                            grp.y1 = min(grp.y1, blk.y1)
+                            grp.x2 = max(grp.x2, blk.x2)
+                            grp.y2 = max(grp.y2, blk.y2)
+                    grp.is_vertical = grp.is_vertical or blk.is_vertical
+                else:
+                    # Rescued manga text block missed by RapidOCR (e.g., vertical/stylized/screentone text).
+                    if seg_mask is not None:
+                        sub_seg = seg_mask[blk.y1 : blk.y2, blk.x1 : blk.x2]
+                        fg_px = int(np.count_nonzero(sub_seg))
+                        fg_ratio = fg_px / float(max(1, sub_seg.size))
+                        if fg_px < 36 or fg_ratio < 0.015:
+                            continue
+                    tb = TextBox(blk.x1, blk.y1, blk.x2, blk.y2, rapid_text="", score=blk.score)
+                    grp = BubbleGroup(boxes=[tb], x1=blk.x1, y1=blk.y1, x2=blk.x2, y2=blk.y2, is_vertical=blk.is_vertical)
+
+                if region_labels is not None:
+                    label_counts: dict[int, int] = {}
+                    for b in grp.boxes:
+                        lbl = _box_region_label(region_labels, b)
+                        if lbl > 0:
+                            label_counts[lbl] = label_counts.get(lbl, 0) + 1
+                    grp.region_label = max(label_counts.items(), key=lambda kv: kv[1])[0] if label_counts else 0
+                groups.append(grp)
+
+            leftover = [rb for idx, rb in enumerate(boxes) if not used_rapid[idx]]
+            if leftover:
+                groups.extend(self._cluster_rapid_boxes(leftover, gray, region_labels))
+        else:
+            groups = self._cluster_rapid_boxes(boxes, gray, region_labels)
+
+        if not groups:
+            return [], seg_mask
 
         # Sort in natural reading order
         band_h = max(40, int(h_img * 0.14))
@@ -1148,7 +1265,7 @@ class MangaTranslatorPipeline:
             groups.sort(key=lambda g: (((g.y1 + g.y2) // 2) // band_h, -((g.x1 + g.x2) // 2)))
         else:
             groups.sort(key=lambda g: (((g.y1 + g.y2) // 2) // band_h, (g.x1 + g.x2) // 2))
-        return groups
+        return groups, seg_mask
 
     def extract_text(self, img_rgb: Image.Image, groups: List[BubbleGroup], source_lang: str) -> List[BubbleGroup]:
         w_img, h_img = img_rgb.size
@@ -1419,7 +1536,12 @@ class MangaTranslatorPipeline:
             print(f"  [#{idx + 1}] {src_short} => {zh_short}{mark}", flush=True)
         return untranslated
 
-    def render_translations(self, img_bgr: np.ndarray, groups: List[BubbleGroup]) -> np.ndarray:
+    def render_translations(
+        self,
+        img_bgr: np.ndarray,
+        groups: List[BubbleGroup],
+        seg_mask: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
         if not groups:
             return img_bgr
 
@@ -1481,8 +1603,21 @@ class MangaTranslatorPipeline:
                 out_bgr = np.clip(out_bgr.astype(np.float32) * (1.0 - alpha) + fill_vec * alpha, 0, 255).astype(np.uint8)
             else:
                 need_inpaint = True
-                if int(cv2.countNonZero(stroke_mask)) > 0:
-                    inpaint_mask = np.maximum(inpaint_mask, stroke_mask)
+                group_mask = stroke_mask.copy()
+                if seg_mask is not None:
+                    seg_scope = np.zeros((h_img, w_img), dtype=np.uint8)
+                    for b in grp.boxes:
+                        px1 = max(0, b.x1 - 4)
+                        py1 = max(0, b.y1 - 4)
+                        px2 = min(w_img, b.x2 + 4)
+                        py2 = min(h_img, b.y2 + 4)
+                        if px2 > px1 and py2 > py1:
+                            seg_scope[py1:py2, px1:px2] = seg_mask[py1:py2, px1:px2]
+                    if int(cv2.countNonZero(seg_scope)) > 0:
+                        seg_dil = cv2.dilate(seg_scope, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
+                        group_mask = np.maximum(group_mask, seg_dil)
+                if int(cv2.countNonZero(group_mask)) > 0:
+                    inpaint_mask = np.maximum(inpaint_mask, group_mask)
                 else:
                     for b in grp.boxes:
                         pad = 3
@@ -1493,7 +1628,16 @@ class MangaTranslatorPipeline:
                         cv2.rectangle(inpaint_mask, (px1, py1), (px2, py2), 255, thickness=-1)
 
         if need_inpaint:
-            out_bgr = cv2.inpaint(out_bgr, inpaint_mask, 4, cv2.INPAINT_TELEA)
+            if self._lama is not None and self._lama.is_available():
+                try:
+                    t_inp = time.perf_counter()
+                    out_bgr = self._lama.inpaint(out_bgr, inpaint_mask)
+                    _log(f"[LaMa补底] 已完成复杂背景无痕修复 ({time.perf_counter() - t_inp:.2f}s)")
+                except Exception as exc:
+                    _log(f"[警告] LaMa 补底失败，回退 OpenCV TELEA：{exc}")
+                    out_bgr = cv2.inpaint(out_bgr, inpaint_mask, 4, cv2.INPAINT_TELEA)
+            else:
+                out_bgr = cv2.inpaint(out_bgr, inpaint_mask, 4, cv2.INPAINT_TELEA)
 
         pil_img = Image.fromarray(cv2.cvtColor(out_bgr, cv2.COLOR_BGR2RGB))
         draw = ImageDraw.Draw(pil_img)
@@ -1628,9 +1772,9 @@ class MangaTranslatorPipeline:
         if img_bgr is None:
             raise ValueError("Unable to decode uploaded image")
 
-        groups = self.detect_and_group(img_bgr, source_lang)
+        groups, seg_mask = self.detect_and_group_with_mask(img_bgr, source_lang)
         if not groups:
-            ok, encoded = cv2.imencode(".jpg", img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            ok, encoded = cv2.imencode(".jpg", img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 92])
             if not ok:
                 raise RuntimeError("Failed to encode image")
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
@@ -1640,7 +1784,7 @@ class MangaTranslatorPipeline:
         img_rgb = Image.fromarray(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB))
         active_groups = self.extract_text(img_rgb, groups, source_lang)
         if not active_groups:
-            ok, encoded = cv2.imencode(".jpg", img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 90])
+            ok, encoded = cv2.imencode(".jpg", img_bgr, [cv2.IMWRITE_JPEG_QUALITY, 92])
             if not ok:
                 raise RuntimeError("Failed to encode image")
             elapsed_ms = int((time.perf_counter() - t0) * 1000)
@@ -1656,9 +1800,9 @@ class MangaTranslatorPipeline:
             raise PageUntranslatedError(
                 f"OCR found {len(active_groups)} bubbles but none could be translated (LLM timeout or kana leak)"
             )
-        rendered = self.render_translations(img_bgr, done_groups)
+        rendered = self.render_translations(img_bgr, done_groups, seg_mask=seg_mask)
 
-        ok, encoded = cv2.imencode(".jpg", rendered, [cv2.IMWRITE_JPEG_QUALITY, 88])
+        ok, encoded = cv2.imencode(".jpg", rendered, [cv2.IMWRITE_JPEG_QUALITY, 92])
         if not ok:
             raise RuntimeError("Failed to encode translated JPEG")
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
