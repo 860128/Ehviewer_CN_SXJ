@@ -17,6 +17,7 @@ import androidx.appcompat.app.AlertDialog
 import com.hippo.ehviewer.R
 import com.hippo.ehviewer.Settings
 import com.hippo.ehviewer.translate.MangaTranslateClient
+import com.hippo.ehviewer.translate.MangaTranslateDiscovery
 import com.hippo.ehviewer.translate.MangaTranslateQueueManager
 import com.hippo.ehviewer.translate.MangaTranslateService
 import com.hippo.ehviewer.util.MiuiOptimizationHelper
@@ -35,13 +36,6 @@ object DownloadTranslateHelper {
     @JvmStatic
     fun startTranslateSelection(context: Context?, gids: LongList?) {
         if (context == null || gids == null || gids.isEmpty) {
-            return
-        }
-        val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
-        if (serverUrl.isEmpty()) {
-            showServerSettingsDialog(context) {
-                enqueueAndToast(context, gids)
-            }
             return
         }
         enqueueAndToast(context, gids)
@@ -97,14 +91,12 @@ object DownloadTranslateHelper {
             }
         }
 
-        if (serverUrl.isNotEmpty()) {
-            items.add(context.getString(R.string.download_ai_translate_sync_pc))
-            actions.add {
-                Toast.makeText(context, R.string.download_ai_translate_syncing_toast, Toast.LENGTH_SHORT).show()
-                MangaTranslateQueueManager.syncPcJobsFromServerAsync(context, force = true) { msg ->
-                    if (!msg.isNullOrBlank()) {
-                        Toast.makeText(context.applicationContext, msg, Toast.LENGTH_SHORT).show()
-                    }
+        items.add(context.getString(R.string.download_ai_translate_sync_pc))
+        actions.add {
+            Toast.makeText(context, R.string.download_ai_translate_syncing_toast, Toast.LENGTH_SHORT).show()
+            MangaTranslateQueueManager.syncPcJobsFromServerAsync(context, force = true) { msg ->
+                if (!msg.isNullOrBlank()) {
+                    Toast.makeText(context.applicationContext, msg, Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -160,21 +152,28 @@ object DownloadTranslateHelper {
         val pref = fragment.findPreference<androidx.preference.Preference>(prefKey) ?: return
         val ctx = fragment.context ?: return
         val url = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
-        if (url.isEmpty()) {
-            pref.summary = ctx.getString(R.string.settings_ai_translate_summary_unset)
-            return
+        val initialHost = if (url.isNotEmpty()) {
+            url.removePrefix("http://").removePrefix("https://")
+        } else {
+            ctx.getString(R.string.download_ai_translate_not_configured)
         }
-        val host = url.removePrefix("http://").removePrefix("https://")
-        pref.summary = ctx.getString(R.string.settings_ai_translate_summary_checking, host)
+        pref.summary = ctx.getString(R.string.settings_ai_translate_summary_checking, initialHost)
         val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
         IoThreadPoolExecutor.instance.execute {
-            val health = MangaTranslateClient.checkHealth(url)
+            val resolved = MangaTranslateDiscovery.resolveOrDiscoverServer(
+                currentRawUrl = url,
+                autoSave = true,
+                timeoutMs = 1500
+            )
+            val health = resolved.health
+            val finalUrl = resolved.url
             mainHandler.post {
                 if (!fragment.isAdded) return@post
                 val currentCtx = fragment.context ?: return@post
                 val latestUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
-                if (latestUrl != url) return@post
+                if (latestUrl != url && latestUrl != finalUrl) return@post
                 val targetPref = fragment.findPreference<androidx.preference.Preference>(prefKey) ?: return@post
+                val host = finalUrl.removePrefix("http://").removePrefix("https://")
                 targetPref.summary = when {
                     health.reachable && health.llmReady -> currentCtx.getString(
                         R.string.settings_ai_translate_summary_connected,
@@ -184,6 +183,7 @@ object DownloadTranslateHelper {
                         R.string.settings_ai_translate_summary_no_llm,
                         host
                     )
+                    finalUrl.isEmpty() -> currentCtx.getString(R.string.settings_ai_translate_summary_unset)
                     else -> currentCtx.getString(
                         R.string.settings_ai_translate_summary_offline,
                         host
@@ -201,6 +201,7 @@ object DownloadTranslateHelper {
         val view: View = LayoutInflater.from(context).inflate(R.layout.dialog_translate_settings, null)
         val etUrl = view.findViewById<EditText>(R.id.et_translate_server_url)
         val spLang = view.findViewById<Spinner>(R.id.sp_translate_source_lang)
+        val btnScan = view.findViewById<Button>(R.id.btn_translate_scan)
         val btnTest = view.findViewById<Button>(R.id.btn_translate_test)
         val tvStatus = view.findViewById<TextView>(R.id.tv_translate_test_status)
 
@@ -218,13 +219,43 @@ object DownloadTranslateHelper {
         spLang.adapter = adapter
         spLang.setSelection(langValues.indexOf(Settings.getTranslateSourceLang()).coerceAtLeast(0))
 
+        btnScan.setOnClickListener {
+            tvStatus.setText(R.string.gallery_translate_scanning)
+            btnScan.isEnabled = false
+            btnTest.isEnabled = false
+            IoThreadPoolExecutor.instance.execute {
+                val found = MangaTranslateDiscovery.discoverServer()
+                tvStatus.post {
+                    btnScan.isEnabled = true
+                    btnTest.isEnabled = true
+                    if (found == null) {
+                        tvStatus.setText(R.string.gallery_translate_scan_failed)
+                    } else {
+                        etUrl.setText(found.url)
+                        etUrl.setSelection(etUrl.text.length)
+                        tvStatus.text = if (found.health.llmReady) {
+                            context.getString(
+                                R.string.gallery_translate_scan_ok,
+                                found.url,
+                                found.health.ocrEngine ?: "OCR"
+                            )
+                        } else {
+                            context.getString(R.string.gallery_translate_scan_no_llm, found.url)
+                        }
+                    }
+                }
+            }
+        }
+
         btnTest.setOnClickListener {
             val rawUrl = etUrl.text.toString()
             tvStatus.setText(R.string.gallery_translate_testing)
+            btnScan.isEnabled = false
             btnTest.isEnabled = false
             IoThreadPoolExecutor.instance.execute {
                 val health = MangaTranslateClient.checkHealth(rawUrl)
                 tvStatus.post {
+                    btnScan.isEnabled = true
                     btnTest.isEnabled = true
                     tvStatus.text = when {
                         !health.reachable -> context.getString(
@@ -250,7 +281,7 @@ object DownloadTranslateHelper {
                 Settings.putTranslateServerUrl(normalized)
                 val selectedLang = langValues.getOrElse(spLang.selectedItemPosition) { "auto" }
                 Settings.putTranslateSourceLang(selectedLang)
-                if (invokeOnEmpty || normalized.isNotEmpty()) {
+                if (invokeOnEmpty || normalized.isNotEmpty() || onSaved != null) {
                     onSaved?.invoke()
                 }
             }

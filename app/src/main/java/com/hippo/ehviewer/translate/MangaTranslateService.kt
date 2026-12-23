@@ -401,26 +401,47 @@ class MangaTranslateService : Service() {
         var completedBooks = 0
         var newlyTranslatedPages = 0
         var abortedByConnectionError: String? = null
-        val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
+        var serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
 
         try {
-            if (serverUrl.isEmpty()) {
-                abortedByConnectionError = getString(R.string.translate_service_no_server)
+            val resolved = MangaTranslateDiscovery.resolveOrDiscoverServer(
+                currentRawUrl = serverUrl,
+                autoSave = true,
+                timeoutMs = 2400
+            )
+            serverUrl = resolved.url
+            val health = resolved.health
+
+            if (!health.reachable) {
+                abortedByConnectionError = health.errorMessage
+                    ?: getString(R.string.translate_service_no_server)
             } else {
-                val health = MangaTranslateClient.checkHealth(serverUrl)
-                if (health.reachable) {
-                    MangaTranslateQueueManager.setLastPauseReason(applicationContext, null)
-                }
-                if (health.reachable && health.queueSupported) {
-                    val outcome = runPcQueueWorkflow(serverUrl, store, dm)
-                    completedBooks = outcome.completedBooks
-                    newlyTranslatedPages = outcome.newPages
-                    abortedByConnectionError = outcome.connectionError
+                MangaTranslateQueueManager.setLastPauseReason(applicationContext, null)
+                var outcome = if (health.queueSupported) {
+                    runPcQueueWorkflow(serverUrl, store, dm)
                 } else {
-                    val outcome = runLegacyRouteALoop(store, dm)
-                    completedBooks = outcome.completedBooks
-                    newlyTranslatedPages = outcome.newPages
-                    abortedByConnectionError = outcome.connectionError
+                    runLegacyRouteALoop(store, dm)
+                }
+                completedBooks += outcome.completedBooks
+                newlyTranslatedPages += outcome.newPages
+                abortedByConnectionError = outcome.connectionError
+
+                // 若中途换路由或切到热点导致断连，尝试自动重扫一次并无感续译
+                if (abortedByConnectionError != null && !stopRequested.get()) {
+                    val found = MangaTranslateDiscovery.discoverServer(timeoutMs = 2400)
+                    if (found != null && found.url != serverUrl) {
+                        Settings.putTranslateServerUrl(found.url)
+                        serverUrl = found.url
+                        MangaTranslateQueueManager.setLastPauseReason(applicationContext, null)
+                        outcome = if (found.health.queueSupported) {
+                            runPcQueueWorkflow(serverUrl, store, dm)
+                        } else {
+                            runLegacyRouteALoop(store, dm)
+                        }
+                        completedBooks += outcome.completedBooks
+                        newlyTranslatedPages += outcome.newPages
+                        abortedByConnectionError = outcome.connectionError
+                    }
                 }
             }
         } catch (e: Throwable) {

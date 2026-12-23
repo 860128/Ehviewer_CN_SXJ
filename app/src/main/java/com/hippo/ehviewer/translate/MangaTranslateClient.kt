@@ -64,6 +64,14 @@ object MangaTranslateClient {
             .build()
     }
 
+    private val fastHealthClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(1500, TimeUnit.MILLISECONDS)
+            .readTimeout(2500, TimeUnit.MILLISECONDS)
+            .writeTimeout(2500, TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     private val queueIoClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
@@ -182,6 +190,14 @@ object MangaTranslateClient {
     }
 
     fun checkHealth(rawServerUrl: String): HealthStatus {
+        return checkHealthWithClient(rawServerUrl, healthClient)
+    }
+
+    fun checkHealthFast(rawServerUrl: String): HealthStatus {
+        return checkHealthWithClient(rawServerUrl, fastHealthClient)
+    }
+
+    private fun checkHealthWithClient(rawServerUrl: String, client: OkHttpClient): HealthStatus {
         val baseUrl = normalizeServerUrl(rawServerUrl)
         if (baseUrl.isEmpty()) {
             return HealthStatus(false, false, null, null, "Empty server URL")
@@ -191,7 +207,7 @@ object MangaTranslateClient {
             .get()
             .build()
         return try {
-            healthClient.newCall(request).execute().use { response ->
+            client.newCall(request).execute().use { response ->
                 val body = response.body()?.string().orEmpty()
                 if (!response.isSuccessful) {
                     HealthStatus(false, false, null, null, "HTTP ${response.code()}")

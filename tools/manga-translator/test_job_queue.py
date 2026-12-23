@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import socket
 import tempfile
 import threading
 import time
@@ -237,6 +238,37 @@ class JobQueueTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(cr.status_code, 200)
             final = await self._wait_status(client, job_id, {"cancelled"}, timeout=5.0)
             self.assertLess(len(final["done_pages"]), 4)
+
+    async def test_udp_discovery_responder(self):
+        self.assertEqual(
+            server._select_best_ip_for_peer("192.168.43.1", ["192.168.31.194", "192.168.43.88"]),
+            "192.168.43.88",
+        )
+        self.assertEqual(
+            server._select_best_ip_for_peer("127.0.0.1", ["192.168.31.194"]),
+            "127.0.0.1",
+        )
+        loop = asyncio.get_running_loop()
+        transport = await server._start_discovery_server(loop, port=0)
+        self.assertIsNotNone(transport)
+        try:
+            bound_port = transport.get_extra_info("sockname")[1]
+
+            def _send_and_recv() -> bytes:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as cli:
+                    cli.settimeout(2.0)
+                    cli.sendto(server.DISCOVERY_PROBE_MAGIC.encode("utf-8"), ("127.0.0.1", bound_port))
+                    raw_data, _addr = cli.recvfrom(4096)
+                    return raw_data
+
+            raw = await asyncio.to_thread(_send_and_recv)
+            data = json.loads(raw.decode("utf-8"))
+            self.assertEqual(data["magic"], server.DISCOVERY_REPLY_MAGIC)
+            self.assertEqual(data["port"], server.SERVER_PORT)
+            self.assertEqual(data["url"], f"http://127.0.0.1:{server.SERVER_PORT}")
+            self.assertTrue(data["queue_supported"])
+        finally:
+            transport.close()
 
 
 if __name__ == "__main__":

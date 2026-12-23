@@ -539,9 +539,10 @@ object MangaTranslateQueueManager {
             onComplete?.invoke(null)
             return
         }
-        val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
-        if (serverUrl.isEmpty()) {
-            onComplete?.invoke(if (force) "未设置电脑翻译服务地址" else null)
+        val savedServerUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
+        val hasLocalWork = getPcActiveGids(context).isNotEmpty() || getQueuedGids(context).isNotEmpty()
+        if (savedServerUrl.isEmpty() && !force && !hasLocalWork) {
+            onComplete?.invoke(null)
             return
         }
         val now = SystemClock.elapsedRealtime()
@@ -558,13 +559,38 @@ object MangaTranslateQueueManager {
         IoThreadPoolExecutor.instance.execute {
             var summary: String? = null
             try {
-                val health = MangaTranslateClient.checkHealth(serverUrl)
+                val shouldDiscover = force || hasLocalWork || savedServerUrl.isEmpty()
+                val resolved = if (shouldDiscover) {
+                    MangaTranslateDiscovery.resolveOrDiscoverServer(
+                        currentRawUrl = savedServerUrl,
+                        autoSave = true,
+                        timeoutMs = if (force) 2400 else 1600
+                    )
+                } else {
+                    MangaTranslateDiscovery.ResolveResult(
+                        url = savedServerUrl,
+                        health = MangaTranslateClient.checkHealthFast(savedServerUrl),
+                        rediscovered = false
+                    )
+                }
+                val serverUrl = resolved.url
+                val health = resolved.health
+                val rediscoveredPrefix = if (resolved.rediscovered) {
+                    "已自动切换到新地址 ${serverUrl.removePrefix("http://").removePrefix("https://")} · "
+                } else {
+                    ""
+                }
                 if (!health.reachable || !health.queueSupported) {
                     summary = if (force) {
-                        if (!health.reachable) "暂时无法连接电脑翻译服务" else "电脑端版本较旧，不支持队列同步"
+                        if (!health.reachable) {
+                            health.errorMessage ?: "暂时无法连接电脑翻译服务"
+                        } else {
+                            "电脑端版本较旧，不支持队列同步"
+                        }
                     } else null
                     return@execute
                 }
+                setLastPauseReason(appCtx, null)
                 val jobs = MangaTranslateClient.listPcJobs(serverUrl)
                 val store = MangaTranslationStore(appCtx)
                 val pcGidsOnServer = HashSet<Long>()
@@ -640,7 +666,7 @@ object MangaTranslateQueueManager {
                     MangaTranslateService.syncPcResults(appCtx)
                 }
 
-                summary = when {
+                summary = rediscoveredPrefix + when {
                     jobs.isEmpty() -> "电脑端当前无待同步任务"
                     needSyncPull && readyPagesCount > 0 -> "发现 $readyPagesCount 页已完成译图，正在自动拉回…"
                     pcGidsOnServer.isNotEmpty() -> "电脑队列正在处理 ${pcGidsOnServer.size} 本漫画"

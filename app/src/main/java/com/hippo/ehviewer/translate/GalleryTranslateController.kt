@@ -210,7 +210,6 @@ class GalleryTranslateController(
             return
         }
         currentVisiblePage.set(currentPage)
-        val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
         if (store.hasTranslatedPage(provider.galleryKey, currentPage)) {
             val nextShow = !provider.isShowTranslated
             autoTranslateEnabled = nextShow
@@ -227,13 +226,6 @@ class GalleryTranslateController(
             ).show()
             if (nextShow) {
                 scheduleNextAutoWork()
-            }
-            return
-        }
-        if (serverUrl.isEmpty()) {
-            showSettingsDialog {
-                autoTranslateEnabled = true
-                translateSinglePage(currentPage, forceRetranslate = false, isPrefetch = false)
             }
             return
         }
@@ -256,12 +248,12 @@ class GalleryTranslateController(
         val hasCurrentCached = currentPage >= 0 && store.hasTranslatedPage(provider.galleryKey, currentPage)
         val cachedCount = store.countTranslatedPages(provider.galleryKey)
         val savedUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
-        val settingsTitle = if (savedUrl.isNotEmpty()) {
-            val displayHost = savedUrl.removePrefix("http://").removePrefix("https://")
-            activity.getString(R.string.gallery_translate_settings_with_host, displayHost)
+        val displayHost = if (savedUrl.isNotEmpty()) {
+            savedUrl.removePrefix("http://").removePrefix("https://")
         } else {
-            activity.getString(R.string.gallery_translate_settings)
+            activity.getString(R.string.download_ai_translate_not_configured)
         }
+        val settingsTitle = activity.getString(R.string.gallery_translate_settings_with_host, displayHost)
 
         val showStatusPill = Settings.getTranslateShowStatusPill()
         val items = arrayOf<CharSequence>(
@@ -290,14 +282,7 @@ class GalleryTranslateController(
                     1 -> {
                         val nextAuto = !autoTranslateEnabled
                         if (nextAuto) {
-                            val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
-                            if (serverUrl.isEmpty()) {
-                                showSettingsDialog {
-                                    enableAutoTranslate(currentPage, effectiveTotal)
-                                }
-                            } else {
-                                enableAutoTranslate(currentPage, effectiveTotal)
-                            }
+                            enableAutoTranslate(currentPage, effectiveTotal)
                         } else {
                             autoTranslateEnabled = false
                             pendingAutoPage.set(-1)
@@ -370,15 +355,7 @@ class GalleryTranslateController(
         if (destroyed.get() || page < 0) {
             return
         }
-        val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
-        if (serverUrl.isEmpty()) {
-            if (!isPrefetch) {
-                showSettingsDialog {
-                    translateSinglePage(page, forceRetranslate, false)
-                }
-            }
-            return
-        }
+        val initialServerUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
         if (!forceRetranslate && store.hasTranslatedPage(provider.galleryKey, page)) {
             if (!provider.isShowTranslated && !isPrefetch) {
                 provider.setShowTranslated(true)
@@ -408,8 +385,7 @@ class GalleryTranslateController(
             return
         }
 
-        val displayHost = serverUrl.removePrefix("http://").removePrefix("https://")
-        if (!isPrefetch && lastConnectedServerUrl == serverUrl) {
+        if (!isPrefetch && initialServerUrl.isNotEmpty() && lastConnectedServerUrl == initialServerUrl) {
             Toast.makeText(
                 activity,
                 activity.getString(R.string.gallery_translate_translating_page, page + 1),
@@ -421,6 +397,7 @@ class GalleryTranslateController(
         IoThreadPoolExecutor.instance.execute {
             val tempFile = File(activity.cacheDir, "tr_src_${System.nanoTime()}_$page.jpg")
             var succeededWithResult: MangaTranslateClient.TranslateResponse? = null
+            var activeServerUrl = initialServerUrl
             try {
                 startStatusTicker(OWNER_SINGLE) { sec ->
                     activity.getString(R.string.gallery_translate_status_waiting, page + 1, sec)
@@ -443,32 +420,57 @@ class GalleryTranslateController(
                     return@execute
                 }
 
-                if (lastConnectedServerUrl != serverUrl) {
-                    startStatusTicker(OWNER_SINGLE) { sec ->
-                        activity.getString(R.string.gallery_translate_status_connecting, displayHost, sec)
+                if (activeServerUrl.isEmpty() || lastConnectedServerUrl != activeServerUrl) {
+                    var health = if (activeServerUrl.isNotEmpty()) {
+                        val initialHost = activeServerUrl.removePrefix("http://").removePrefix("https://")
+                        startStatusTicker(OWNER_SINGLE) { sec ->
+                            activity.getString(R.string.gallery_translate_status_connecting, initialHost, sec)
+                        }
+                        MangaTranslateClient.checkHealthFast(activeServerUrl)
+                    } else {
+                        null
                     }
-                    val health = MangaTranslateClient.checkHealth(serverUrl)
-                    if (!health.reachable) {
+                    if (health == null || !health.reachable) {
+                        startStatusTicker(OWNER_SINGLE) { sec ->
+                            activity.getString(R.string.gallery_translate_status_scanning, sec)
+                        }
+                        val found = MangaTranslateDiscovery.discoverServer(timeoutMs = 2400)
+                        if (found != null) {
+                            activeServerUrl = found.url
+                            health = found.health
+                            Settings.putTranslateServerUrl(found.url)
+                        }
+                    }
+                    val activeHost = if (activeServerUrl.isNotEmpty()) {
+                        activeServerUrl.removePrefix("http://").removePrefix("https://")
+                    } else {
+                        activity.getString(R.string.download_ai_translate_not_configured)
+                    }
+                    if (health == null || !health.reachable) {
                         throw java.io.IOException(
-                            activity.getString(
-                                R.string.gallery_translate_connect_failed,
-                                displayHost,
-                                health.errorMessage ?: "unreachable"
-                            )
+                            if (activeServerUrl.isEmpty()) {
+                                activity.getString(R.string.gallery_translate_scan_failed)
+                            } else {
+                                activity.getString(
+                                    R.string.gallery_translate_connect_failed,
+                                    activeHost,
+                                    health?.errorMessage ?: "unreachable"
+                                )
+                            }
                         )
                     }
                     if (!health.llmReady) {
                         throw java.io.IOException(
-                            activity.getString(R.string.gallery_translate_connect_no_llm, displayHost)
+                            activity.getString(R.string.gallery_translate_connect_no_llm, activeHost)
                         )
                     }
-                    lastConnectedServerUrl = serverUrl
+                    lastConnectedServerUrl = activeServerUrl
                     if (!isPrefetch) {
                         runOnUi {
                             if (isActivityValid()) {
                                 Toast.makeText(
                                     activity,
-                                    activity.getString(R.string.gallery_translate_connected_toast, displayHost, page + 1),
+                                    activity.getString(R.string.gallery_translate_connected_toast, activeHost, page + 1),
                                     Toast.LENGTH_SHORT
                                 ).show()
                             }
@@ -487,7 +489,7 @@ class GalleryTranslateController(
                 MangaTranslateQueueManager.acquireReaderPriority()
                 val response = try {
                     MangaTranslateClient.translateImage(
-                        serverUrl,
+                        activeServerUrl,
                         tempFile,
                         sourceLang,
                         galleryKey = provider.galleryKey
@@ -603,13 +605,7 @@ class GalleryTranslateController(
         if (effectiveTotal <= 0) {
             return
         }
-        val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
-        if (serverUrl.isEmpty()) {
-            showSettingsDialog {
-                batchTranslate(startPage, effectiveTotal)
-            }
-            return
-        }
+        val initialServerUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
         if (batchRunning.get()) {
             activeProgressDialog?.show()
             return
@@ -677,6 +673,22 @@ class GalleryTranslateController(
                         break
                     }
                 }
+
+                startStatusTicker(OWNER_BATCH) { sec ->
+                    activity.getString(R.string.gallery_translate_status_scanning, sec)
+                }
+                val resolved = MangaTranslateDiscovery.resolveOrDiscoverServer(
+                    currentRawUrl = initialServerUrl,
+                    autoSave = true,
+                    timeoutMs = 2400
+                )
+                if (!resolved.health.reachable || resolved.url.isEmpty()) {
+                    firstError = resolved.health.errorMessage ?: activity.getString(R.string.gallery_translate_scan_failed)
+                    failCount = pendingPages.size
+                    return@execute
+                }
+                val serverUrl = resolved.url
+                lastConnectedServerUrl = serverUrl
 
                 for ((idx, page) in pendingPages.withIndex()) {
                     if (cancelFlag.get() || destroyed.get()) {
@@ -820,6 +832,7 @@ class GalleryTranslateController(
         val view: View = LayoutInflater.from(activity).inflate(R.layout.dialog_translate_settings, null)
         val etUrl = view.findViewById<EditText>(R.id.et_translate_server_url)
         val spLang = view.findViewById<Spinner>(R.id.sp_translate_source_lang)
+        val btnScan = view.findViewById<Button>(R.id.btn_translate_scan)
         val btnTest = view.findViewById<Button>(R.id.btn_translate_test)
         val tvStatus = view.findViewById<TextView>(R.id.tv_translate_test_status)
 
@@ -838,9 +851,41 @@ class GalleryTranslateController(
         val currentLangIdx = langValues.indexOf(Settings.getTranslateSourceLang()).coerceAtLeast(0)
         spLang.setSelection(currentLangIdx)
 
+        btnScan.setOnClickListener {
+            tvStatus.setText(R.string.gallery_translate_scanning)
+            btnScan.isEnabled = false
+            btnTest.isEnabled = false
+            IoThreadPoolExecutor.instance.execute {
+                val found = MangaTranslateDiscovery.discoverServer()
+                runOnUi {
+                    if (!isActivityValid()) {
+                        return@runOnUi
+                    }
+                    btnScan.isEnabled = true
+                    btnTest.isEnabled = true
+                    if (found == null) {
+                        tvStatus.setText(R.string.gallery_translate_scan_failed)
+                    } else {
+                        etUrl.setText(found.url)
+                        etUrl.setSelection(etUrl.text.length)
+                        tvStatus.text = if (found.health.llmReady) {
+                            activity.getString(
+                                R.string.gallery_translate_scan_ok,
+                                found.url,
+                                found.health.ocrEngine ?: "OCR"
+                            )
+                        } else {
+                            activity.getString(R.string.gallery_translate_scan_no_llm, found.url)
+                        }
+                    }
+                }
+            }
+        }
+
         btnTest.setOnClickListener {
             val rawUrl = etUrl.text.toString()
             tvStatus.setText(R.string.gallery_translate_testing)
+            btnScan.isEnabled = false
             btnTest.isEnabled = false
             IoThreadPoolExecutor.instance.execute {
                 val health = MangaTranslateClient.checkHealth(rawUrl)
@@ -848,6 +893,7 @@ class GalleryTranslateController(
                     if (!isActivityValid()) {
                         return@runOnUi
                     }
+                    btnScan.isEnabled = true
                     btnTest.isEnabled = true
                     tvStatus.text = when {
                         !health.reachable -> activity.getString(
@@ -874,9 +920,7 @@ class GalleryTranslateController(
                 lastConnectedServerUrl = null
                 val selectedLang = langValues.getOrElse(spLang.selectedItemPosition) { "auto" }
                 Settings.putTranslateSourceLang(selectedLang)
-                if (normalized.isNotEmpty()) {
-                    onSaved?.invoke()
-                }
+                onSaved?.invoke()
             }
             .show()
     }

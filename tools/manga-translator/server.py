@@ -1,11 +1,12 @@
 import asyncio
 import ctypes
+import json
 import os
 import socket
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
@@ -23,6 +24,9 @@ _interactive_idle_event.set()
 MAX_UPLOAD_BYTES = int(os.environ.get("MANGA_MAX_UPLOAD_BYTES", str(20 * 1024 * 1024)))
 API_TOKEN = os.environ.get("MANGA_TOKEN", "").strip()
 SERVER_PORT = int(os.environ.get("MANGA_SERVER_PORT", "8085"))
+DISCOVERY_PORT = int(os.environ.get("MANGA_DISCOVERY_PORT", "18089"))
+DISCOVERY_PROBE_MAGIC = "EHVIEWER_TRANSLATE_DISCOVER_V1"
+DISCOVERY_REPLY_MAGIC = "EHVIEWER_TRANSLATE_HERE_V1"
 QUEUE_DIR = Path(os.environ.get("MANGA_QUEUE_DIR", str(Path(__file__).resolve().parent / "queue_jobs")))
 
 _ES_CONTINUOUS = 0x80000000
@@ -65,13 +69,16 @@ job_queue = JobQueueManager(
 async def lifespan(_app: FastAPI):
     job_queue.load_existing_jobs()
     job_queue.start_worker()
+    discovery_transport = await _start_discovery_server(asyncio.get_running_loop())
     try:
         yield
     finally:
+        if discovery_transport is not None:
+            discovery_transport.close()
         await job_queue.stop_worker()
 
 
-app = FastAPI(title="EhViewer WiFi Manga Translator", version="1.2.0", lifespan=lifespan)
+app = FastAPI(title="EhViewer WiFi Manga Translator", version="1.3.0", lifespan=lifespan)
 
 
 class CreateJobRequest(BaseModel):
@@ -118,6 +125,96 @@ def _get_lan_ips() -> List[str]:
         pass
     ips.sort(key=_ip_sort_key)
     return ips
+
+
+def _select_best_ip_for_peer(peer_ip: str, lan_ips: List[str]) -> Optional[str]:
+    if peer_ip == "127.0.0.1":
+        return "127.0.0.1"
+    if not lan_ips:
+        return None
+    peer_parts = peer_ip.split(".")
+    if len(peer_parts) == 4:
+        prefix24 = ".".join(peer_parts[:3]) + "."
+        for ip in lan_ips:
+            if ip.startswith(prefix24):
+                return ip
+        prefix16 = ".".join(peer_parts[:2]) + "."
+        for ip in lan_ips:
+            if ip.startswith(prefix16):
+                return ip
+    return lan_ips[0]
+
+
+def _build_discovery_payload(peer_ip: str) -> bytes:
+    lan_ips = _get_lan_ips()
+    best_ip = _select_best_ip_for_peer(peer_ip, lan_ips)
+    payload = {
+        "magic": DISCOVERY_REPLY_MAGIC,
+        "service": "ehviewer-manga-translator",
+        "port": SERVER_PORT,
+        "url": f"http://{best_ip}:{SERVER_PORT}" if best_ip else "",
+        "lan_urls": [f"http://{ip}:{SERVER_PORT}" for ip in lan_ips],
+        "queue_supported": True,
+        "model": "Qwen4-35B-A3B-Uncensored",
+        "hostname": socket.gethostname(),
+    }
+    return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+
+class _DiscoveryProtocol(asyncio.DatagramProtocol):
+    def __init__(self) -> None:
+        self.transport: Optional[asyncio.DatagramTransport] = None
+        self._last_log_by_peer: Dict[str, float] = {}
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self.transport = transport  # type: ignore[assignment]
+
+    def datagram_received(self, data: bytes, addr) -> None:
+        if self.transport is None:
+            return
+        try:
+            text = data[:512].decode("utf-8", errors="ignore")
+        except Exception:
+            return
+        if DISCOVERY_PROBE_MAGIC not in text:
+            return
+        peer_ip = addr[0] if addr else ""
+        try:
+            reply_bytes = _build_discovery_payload(peer_ip)
+            self.transport.sendto(reply_bytes, addr)
+            now = time.monotonic()
+            last_ts = self._last_log_by_peer.get(peer_ip, 0.0)
+            if now - last_ts >= 10.0:
+                self._last_log_by_peer[peer_ip] = now
+                best_ip = _select_best_ip_for_peer(peer_ip, _get_lan_ips())
+                best_url = f"http://{best_ip}:{SERVER_PORT}" if best_ip else f":{SERVER_PORT}"
+                print(f"[{_ts()}] [自动发现] 已回应手机 ({peer_ip}) -> {best_url}", flush=True)
+        except Exception:
+            pass
+
+
+async def _start_discovery_server(
+    loop: asyncio.AbstractEventLoop,
+    port: Optional[int] = None,
+) -> Optional[asyncio.DatagramTransport]:
+    bind_port = DISCOVERY_PORT if port is None else port
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.bind(("0.0.0.0", bind_port))
+        sock.setblocking(False)
+        transport, _proto = await loop.create_datagram_endpoint(_DiscoveryProtocol, sock=sock)
+        actual_port = transport.get_extra_info("sockname")[1]
+        print(f"[{_ts()}] [自动发现] UDP 局域网发现服务已就绪 (端口 {actual_port})", flush=True)
+        return transport  # type: ignore[return-value]
+    except Exception as exc:
+        try:
+            sock.close()
+        except Exception:
+            pass
+        print(f"[{_ts()}] [自动发现] 警告：UDP 发现端口 {bind_port} 启动失败（不影响 HTTP 服务）：{exc}", flush=True)
+        return None
 
 
 def _ts() -> str:

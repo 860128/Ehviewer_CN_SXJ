@@ -48,21 +48,29 @@
         android:orientation="horizontal">
 
         <Button
+            android:id="@+id/btn_translate_scan"
+            style="?android:attr/borderlessButtonStyle"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/gallery_translate_scan_lan"
+            android:textColor="?attr/textColorThemePrimary" />
+
+        <Button
             android:id="@+id/btn_translate_test"
             style="?android:attr/borderlessButtonStyle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
             android:text="@string/gallery_translate_test_connection"
             android:textColor="?attr/textColorThemePrimary" />
-
-        <TextView
-            android:id="@+id/tv_translate_test_status"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
-            android:textColor="?android:attr/textColorSecondary"
-            android:textSize="12sp" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/tv_translate_test_status"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:textColor="?android:attr/textColorSecondary"
+        android:textSize="12sp" />
 
 </LinearLayout>
