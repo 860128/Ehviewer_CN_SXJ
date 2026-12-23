@@ -61,6 +61,7 @@ object DownloadTranslateHelper {
         val statusSummary = MangaTranslateQueueManager.getCurrentStatusSummary(context)
             ?: context.getString(R.string.download_ai_translate_status_idle)
         val queuedCount = MangaTranslateQueueManager.getQueuedGids(context).size
+        val pcActiveCount = MangaTranslateQueueManager.getPcActiveGids(context).size
         val running = MangaTranslateQueueManager.isRunning()
         val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
         val serverHost = if (serverUrl.isNotEmpty()) {
@@ -72,9 +73,21 @@ object DownloadTranslateHelper {
         val items = mutableListOf<CharSequence>()
         val actions = mutableListOf<() -> Unit>()
 
-        if (running || queuedCount > 0) {
-            if (!running && queuedCount > 0) {
-                items.add(context.getString(R.string.download_ai_translate_resume_queue, queuedCount))
+        if (serverUrl.isNotEmpty()) {
+            items.add(context.getString(R.string.download_ai_translate_sync_pc))
+            actions.add {
+                Toast.makeText(context, R.string.download_ai_translate_syncing_toast, Toast.LENGTH_SHORT).show()
+                MangaTranslateQueueManager.syncPcJobsFromServerAsync(context, force = true) { msg ->
+                    if (!msg.isNullOrBlank()) {
+                        Toast.makeText(context.applicationContext, msg, Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+
+        if (running || queuedCount > 0 || pcActiveCount > 0) {
+            if (!running && (queuedCount > 0 || pcActiveCount > 0)) {
+                items.add(context.getString(R.string.download_ai_translate_resume_queue, queuedCount + pcActiveCount))
                 actions.add {
                     MangaTranslateService.resumeQueue(context)
                     Toast.makeText(context, R.string.download_ai_translate_resumed_toast, Toast.LENGTH_SHORT).show()

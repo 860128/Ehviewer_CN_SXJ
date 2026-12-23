@@ -33,4 +33,21 @@ class MangaTranslateQueueLogicTest {
         val key = MangaTranslateQueueManager.resolveGalleryKey(archiveInfo)
         assertTrue(key.startsWith("uri_"))
     }
+
+    @Test
+    fun parseGidFromGalleryKey_andResolveGidForPcJob() {
+        assertEquals(123456L, MangaTranslateQueueManager.parseGidFromGalleryKey("eh_123456"))
+        assertEquals(-1L, MangaTranslateQueueManager.parseGidFromGalleryKey("uri_abcdef123456"))
+        assertEquals(-1L, MangaTranslateQueueManager.parseGidFromGalleryKey("eh_bad"))
+
+        val jobWithGid = MangaTranslateClient.PcJobInfo(
+            jobId = "eh_555", galleryKey = "eh_555", gid = 555L, title = "A",
+            status = "queued", totalPages = 3, uploadedPages = emptySet(),
+            donePages = emptySet(), partialPages = emptySet(), failedPages = emptyMap()
+        )
+        assertEquals(555L, MangaTranslateQueueManager.resolveGidForPcJob(jobWithGid))
+
+        val jobWithoutGid = jobWithGid.copy(gid = -1L, galleryKey = "eh_888999")
+        assertEquals(888999L, MangaTranslateQueueManager.resolveGidForPcJob(jobWithoutGid))
+    }
 }

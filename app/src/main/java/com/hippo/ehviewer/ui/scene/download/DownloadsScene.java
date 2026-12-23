@@ -626,6 +626,7 @@ public class DownloadsScene extends ToolbarScene
         } else if (mAdapter != null) {
             mAdapter.notifyDataSetChanged();
         }
+        MangaTranslateQueueManager.syncPcJobsFromServerAsync(getEHContext(), false, null);
     }
 
     @Override

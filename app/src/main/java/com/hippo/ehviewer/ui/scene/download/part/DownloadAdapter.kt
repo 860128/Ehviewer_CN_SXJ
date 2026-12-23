@@ -894,7 +894,8 @@ class DownloadAdapter(scene: DownloadsScene, callback: DownloadAdapterCallback) 
         holder.translateProgressContainer.visibility = View.VISIBLE
         val total = snap.totalPages
         val maxVal = maxOf(total, snap.translatedCount, 1)
-        val indeterminate = snap.state == MangaTranslateQueueManager.TaskState.TRANSLATING && total <= 0
+        val indeterminate = (snap.state == MangaTranslateQueueManager.TaskState.TRANSLATING ||
+            snap.state == MangaTranslateQueueManager.TaskState.UPLOADING_TO_PC) && total <= 0
         holder.translateProgressBar.isIndeterminate = indeterminate
         if (!indeterminate) {
             holder.translateProgressBar.max = maxVal
@@ -903,6 +904,9 @@ class DownloadAdapter(scene: DownloadsScene, callback: DownloadAdapterCallback) 
 
         val labelRes = when (snap.state) {
             MangaTranslateQueueManager.TaskState.TRANSLATING -> R.string.download_ai_progress_translating
+            MangaTranslateQueueManager.TaskState.UPLOADING_TO_PC -> R.string.download_ai_progress_uploading
+            MangaTranslateQueueManager.TaskState.PC_PROCESSING -> R.string.download_ai_progress_pc_queue
+            MangaTranslateQueueManager.TaskState.PULLING_FROM_PC -> R.string.download_ai_progress_pulling
             MangaTranslateQueueManager.TaskState.PAUSED_FOR_READER -> R.string.download_ai_progress_paused_reader
             MangaTranslateQueueManager.TaskState.QUEUED -> R.string.download_ai_progress_queued
             MangaTranslateQueueManager.TaskState.FAILED -> R.string.download_ai_progress_failed

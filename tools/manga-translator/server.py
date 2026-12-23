@@ -3,26 +3,34 @@ import ctypes
 import os
 import socket
 import time
+from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import List, Optional
 
 import httpx
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from pydantic import BaseModel
 
+from job_queue import JobQueueManager
 from pipeline import LLM_HEALTH_URL, MangaTranslatorPipeline, PageUntranslatedError
 
-app = FastAPI(title="EhViewer WiFi Manga Translator", version="1.1.0")
 pipeline = MangaTranslatorPipeline()
 _translate_lock = asyncio.Lock()
+_interactive_waiters = 0
+_interactive_idle_event = asyncio.Event()
+_interactive_idle_event.set()
 
 MAX_UPLOAD_BYTES = int(os.environ.get("MANGA_MAX_UPLOAD_BYTES", str(20 * 1024 * 1024)))
 API_TOKEN = os.environ.get("MANGA_TOKEN", "").strip()
 SERVER_PORT = int(os.environ.get("MANGA_SERVER_PORT", "8085"))
+QUEUE_DIR = Path(os.environ.get("MANGA_QUEUE_DIR", str(Path(__file__).resolve().parent / "queue_jobs")))
 
 _ES_CONTINUOUS = 0x80000000
 _ES_SYSTEM_REQUIRED = 0x00000001
+_awake_refcount = 0
 
 
-def _set_windows_stay_awake(awake: bool) -> None:
+def _apply_windows_stay_awake(awake: bool) -> None:
     if os.name != "nt":
         return
     try:
@@ -30,6 +38,53 @@ def _set_windows_stay_awake(awake: bool) -> None:
         ctypes.windll.kernel32.SetThreadExecutionState(flags)
     except Exception:
         pass
+
+
+def _stay_awake_callback(awake: bool) -> None:
+    global _awake_refcount
+    if awake:
+        _awake_refcount += 1
+        if _awake_refcount == 1:
+            _apply_windows_stay_awake(True)
+    else:
+        _awake_refcount = max(0, _awake_refcount - 1)
+        if _awake_refcount == 0:
+            _apply_windows_stay_awake(False)
+
+
+job_queue = JobQueueManager(
+    queue_root=QUEUE_DIR,
+    pipeline=pipeline,
+    translate_lock=_translate_lock,
+    interactive_idle_event=_interactive_idle_event,
+    stay_awake_cb=_stay_awake_callback,
+)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    job_queue.load_existing_jobs()
+    job_queue.start_worker()
+    try:
+        yield
+    finally:
+        await job_queue.stop_worker()
+
+
+app = FastAPI(title="EhViewer WiFi Manga Translator", version="1.2.0", lifespan=lifespan)
+
+
+class CreateJobRequest(BaseModel):
+    gallery_key: str
+    gid: int = -1
+    title: str = ""
+    total_pages: int = 0
+    source_lang: str = "auto"
+    target_lang: str = "zh-CN"
+
+
+class CommitJobRequest(BaseModel):
+    total_pages: Optional[int] = None
 
 
 def _is_filtered_ip(ip: str) -> bool:
@@ -73,6 +128,23 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _check_auth(x_token: Optional[str]) -> None:
+    if API_TOKEN and (x_token or "").strip() != API_TOKEN:
+        raise HTTPException(status_code=401, detail="Invalid or missing X-Token")
+
+
+async def _read_upload_bytes(request: Request, file: UploadFile) -> bytes:
+    content_len = request.headers.get("content-length", "")
+    if content_len.isdigit() and int(content_len) > MAX_UPLOAD_BYTES + 65536:
+        raise HTTPException(status_code=413, detail="Uploaded image exceeds maximum allowed size (20 MB)")
+    image_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(image_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Uploaded image exceeds maximum allowed size (20 MB)")
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="Empty image file")
+    return image_bytes
+
+
 @app.get("/health")
 async def health(request: Request):
     llm_ready = False
@@ -95,7 +167,125 @@ async def health(request: Request):
         "model": "Qwen4-35B-A3B-Uncensored",
         "ocr_engine": pipeline.ocr_engine_label(),
         "lan_urls": [f"http://{ip}:{SERVER_PORT}" for ip in _get_lan_ips()],
+        "queue_supported": True,
+        "queue_version": 1,
+        "queue_summary": job_queue.get_queue_summary(),
     }
+
+
+@app.post("/jobs")
+async def create_job(
+    body: CreateJobRequest,
+    x_token: Optional[str] = Header(default=None),
+):
+    _check_auth(x_token)
+    try:
+        return job_queue.create_or_resume_job(
+            gallery_key=body.gallery_key,
+            gid=body.gid,
+            title=body.title,
+            total_pages=body.total_pages,
+            source_lang=body.source_lang,
+            target_lang=body.target_lang,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/jobs/{job_id}/pages/{page_index}")
+async def upload_job_page(
+    job_id: str,
+    page_index: int,
+    request: Request,
+    file: UploadFile = File(...),
+    x_token: Optional[str] = Header(default=None),
+):
+    _check_auth(x_token)
+    image_bytes = await _read_upload_bytes(request, file)
+    try:
+        return job_queue.save_uploaded_page(job_id, page_index, image_bytes)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/jobs/{job_id}/commit")
+async def commit_job(
+    job_id: str,
+    body: Optional[CommitJobRequest] = None,
+    x_token: Optional[str] = Header(default=None),
+):
+    _check_auth(x_token)
+    try:
+        return job_queue.commit_job(job_id, total_pages=body.total_pages if body else None)
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/jobs")
+async def list_jobs(x_token: Optional[str] = Header(default=None)):
+    _check_auth(x_token)
+    return {"jobs": job_queue.list_jobs()}
+
+
+@app.get("/jobs/{job_id}")
+async def get_job(job_id: str, x_token: Optional[str] = Header(default=None)):
+    _check_auth(x_token)
+    try:
+        job = job_queue.get_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    return job
+
+
+@app.get("/jobs/{job_id}/pages/{page_index}")
+async def download_job_page(
+    job_id: str,
+    page_index: int,
+    x_token: Optional[str] = Header(default=None),
+):
+    _check_auth(x_token)
+    try:
+        result = job_queue.read_done_page(job_id, page_index)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Translated page not ready: {job_id}/{page_index}")
+    out_bytes, is_partial = result
+    return Response(
+        content=out_bytes,
+        media_type="image/jpeg",
+        headers={"X-Is-Partial": "1" if is_partial else "0"},
+    )
+
+
+@app.post("/jobs/{job_id}/cancel")
+async def cancel_job(job_id: str, x_token: Optional[str] = Header(default=None)):
+    _check_auth(x_token)
+    try:
+        job = job_queue.cancel_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if job is None:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    return job
+
+
+@app.delete("/jobs/{job_id}")
+async def delete_job(job_id: str, x_token: Optional[str] = Header(default=None)):
+    _check_auth(x_token)
+    try:
+        deleted = job_queue.delete_job(job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+    return {"deleted": True, "job_id": job_id}
 
 
 @app.post("/translate")
@@ -107,18 +297,9 @@ async def translate_page(
     gallery_key: str = Form("_recent"),
     x_token: Optional[str] = Header(default=None),
 ):
-    if API_TOKEN and (x_token or "").strip() != API_TOKEN:
-        raise HTTPException(status_code=401, detail="Invalid or missing X-Token")
-
-    content_len = request.headers.get("content-length", "")
-    if content_len.isdigit() and int(content_len) > MAX_UPLOAD_BYTES + 65536:
-        raise HTTPException(status_code=413, detail="Uploaded image exceeds maximum allowed size (20 MB)")
-
-    image_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
-    if len(image_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Uploaded image exceeds maximum allowed size (20 MB)")
-    if not image_bytes:
-        raise HTTPException(status_code=400, detail="Empty image file")
+    global _interactive_waiters
+    _check_auth(x_token)
+    image_bytes = await _read_upload_bytes(request, file)
 
     client_ip = _client_ip(request)
     kb = max(1, len(image_bytes) // 1024)
@@ -127,44 +308,51 @@ async def translate_page(
         flush=True,
     )
     if _translate_lock.locked():
-        print(f"[{_ts()}] [排队等待中] 上一页仍在处理，等待 GPU 释放...", flush=True)
+        print(f"[{_ts()}] [排队等待中] 上一页仍在处理，等待 GPU 释放（交互请求优先）...", flush=True)
 
-    async with _translate_lock:
-        if await request.is_disconnected():
-            print(f"[{_ts()}] [请求已取消] 手机 ({client_ip}) 在开始翻译前断开连接", flush=True)
-            raise HTTPException(status_code=499, detail="Client disconnected before translation started")
-        print(f"[{_ts()}] [开始翻译] 正在 OCR 识图并调用 Qwen4 翻译（手机 {client_ip}）...", flush=True)
-        _set_windows_stay_awake(True)
-        try:
-            out_bytes, block_count, elapsed_ms, untranslated_count = await asyncio.to_thread(
-                pipeline.process_image_bytes,
-                image_bytes,
-                source_lang,
-                target_lang,
-                gallery_key,
-            )
-            print(
-                f"[{_ts()}] [翻译完成] 已发回手机 ({client_ip}) · {block_count} 处气泡"
-                f"（未译 {untranslated_count}）· 耗时 {elapsed_ms / 1000.0:.1f}s",
-                flush=True,
-            )
-        except httpx.ConnectError as exc:
-            print(f"[{_ts()}] [翻译失败] 无法连接本地 Qwen4 模型: {exc}", flush=True)
-            raise HTTPException(
-                status_code=503,
-                detail="Cannot connect to local Qwen4 model on 127.0.0.1:8080. Please start Qwen4-Local first.",
-            )
-        except PageUntranslatedError as exc:
-            print(f"[{_ts()}] [翻译失败] {exc}", flush=True)
-            raise HTTPException(status_code=502, detail=str(exc))
-        except ValueError as exc:
-            print(f"[{_ts()}] [翻译失败] {exc}", flush=True)
-            raise HTTPException(status_code=400, detail=str(exc))
-        except Exception as exc:
-            print(f"[{_ts()}] [翻译失败] {exc}", flush=True)
-            raise HTTPException(status_code=500, detail=f"Translation error: {exc}")
-        finally:
-            _set_windows_stay_awake(False)
+    _interactive_waiters += 1
+    _interactive_idle_event.clear()
+    try:
+        async with _translate_lock:
+            if await request.is_disconnected():
+                print(f"[{_ts()}] [请求已取消] 手机 ({client_ip}) 在开始翻译前断开连接", flush=True)
+                raise HTTPException(status_code=499, detail="Client disconnected before translation started")
+            print(f"[{_ts()}] [开始翻译] 正在 OCR 识图并调用 Qwen4 翻译（手机 {client_ip}）...", flush=True)
+            _stay_awake_callback(True)
+            try:
+                out_bytes, block_count, elapsed_ms, untranslated_count = await asyncio.to_thread(
+                    pipeline.process_image_bytes,
+                    image_bytes,
+                    source_lang,
+                    target_lang,
+                    gallery_key,
+                )
+                print(
+                    f"[{_ts()}] [翻译完成] 已发回手机 ({client_ip}) · {block_count} 处气泡"
+                    f"（未译 {untranslated_count}）· 耗时 {elapsed_ms / 1000.0:.1f}s",
+                    flush=True,
+                )
+            except httpx.ConnectError as exc:
+                print(f"[{_ts()}] [翻译失败] 无法连接本地 Qwen4 模型: {exc}", flush=True)
+                raise HTTPException(
+                    status_code=503,
+                    detail="Cannot connect to local Qwen4 model on 127.0.0.1:8080. Please start Qwen4-Local first.",
+                )
+            except PageUntranslatedError as exc:
+                print(f"[{_ts()}] [翻译失败] {exc}", flush=True)
+                raise HTTPException(status_code=502, detail=str(exc))
+            except ValueError as exc:
+                print(f"[{_ts()}] [翻译失败] {exc}", flush=True)
+                raise HTTPException(status_code=400, detail=str(exc))
+            except Exception as exc:
+                print(f"[{_ts()}] [翻译失败] {exc}", flush=True)
+                raise HTTPException(status_code=500, detail=f"Translation error: {exc}")
+            finally:
+                _stay_awake_callback(False)
+    finally:
+        _interactive_waiters = max(0, _interactive_waiters - 1)
+        if _interactive_waiters == 0:
+            _interactive_idle_event.set()
 
     return Response(
         content=out_bytes,

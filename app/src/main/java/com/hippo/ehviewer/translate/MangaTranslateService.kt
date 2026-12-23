@@ -24,6 +24,7 @@ import com.hippo.ehviewer.R
 import com.hippo.ehviewer.Settings
 import com.hippo.ehviewer.client.EhUtils
 import com.hippo.ehviewer.dao.DownloadInfo
+import com.hippo.ehviewer.download.DownloadManager
 import com.hippo.ehviewer.gallery.A7ZipArchive
 import com.hippo.ehviewer.gallery.GalleryProvider2
 import com.hippo.ehviewer.spider.SpiderDen
@@ -38,6 +39,7 @@ import com.hippo.scene.StageActivity
 import com.hippo.unifile.UniFile
 import com.hippo.unifile.UniRandomAccessFile
 import com.hippo.util.ExceptionUtils
+import com.hippo.util.IoThreadPoolExecutor
 import com.hippo.util.NaturalComparator
 import okhttp3.Call
 import java.io.File
@@ -49,10 +51,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 后台批量 AI 漫画翻译前台服务：
- * - 前台通知栏常驻 + PARTIAL_WAKE_LOCK + WifiLock（尽量保证锁屏待机不断链）
- * - 支持阅读器优先让路（正在阅读翻页时自动暂停让 GPU 先服务阅读器）
- * - 兼容 SAF 目录（全走 UniFile + SpiderDen.findImageFile）及导入压缩包
- * - 未下载完的本子仅翻译已下载好的本地页；部分未译页每会话最多自动补翻 1 次
+ * - **路线 B（电脑端支持异步队列时优先）**：
+ *   快速将整本/多本未译原图推送至电脑任务队列 → 手机可随时锁屏、划掉后台或断网，
+ *   电脑 RTX 4070 持久化独立完成 → 手机在线时增量拉回，唤醒/重开下载页自动补拉并清理电脑端副本。
+ * - **路线 A（旧版电脑服务自动回退）**：
+ *   保留原有的逐页实时请求模式 + 阅读器优先让路。
  */
 class MangaTranslateService : Service() {
 
@@ -104,7 +107,13 @@ class MangaTranslateService : Service() {
         when (action) {
             ACTION_STOP_ALL -> {
                 stopRequested.set(true)
+                val gidsToCancel = LinkedHashSet<Long>()
+                gidsToCancel.addAll(MangaTranslateQueueManager.getQueuedGids(applicationContext))
+                gidsToCancel.addAll(MangaTranslateQueueManager.getPcActiveGids(applicationContext))
+                if (currentProcessingGid > 0L) gidsToCancel.add(currentProcessingGid)
                 MangaTranslateQueueManager.clearQueue(applicationContext)
+                MangaTranslateQueueManager.clearPcActiveGids(applicationContext)
+                cancelRemotePcJobsAsync(gidsToCancel, deleteAfterCancel = true)
                 activeCall?.cancel()
                 activeCall = null
                 if (!workerRunning.get()) {
@@ -116,11 +125,15 @@ class MangaTranslateService : Service() {
                 if (gids.isNotEmpty()) {
                     removedGids.addAll(gids)
                     MangaTranslateQueueManager.removeGids(applicationContext, gids)
+                    cancelRemotePcJobsAsync(gids, deleteAfterCancel = true)
                     if (currentProcessingGid in gids) {
                         activeCall?.cancel()
                     }
                 }
-                if (!workerRunning.get() && MangaTranslateQueueManager.getQueuedGids(applicationContext).isEmpty()) {
+                if (!workerRunning.get() &&
+                    MangaTranslateQueueManager.getQueuedGids(applicationContext).isEmpty() &&
+                    MangaTranslateQueueManager.getPcActiveGids(applicationContext).isEmpty()
+                ) {
                     stopForegroundAndSelf()
                 }
             }
@@ -133,11 +146,18 @@ class MangaTranslateService : Service() {
                 }
                 ensureWorkerRunning()
             }
+            ACTION_SYNC_PC -> {
+                stopRequested.set(false)
+                MangaTranslateQueueManager.restorePendingStates(applicationContext)
+                ensureWorkerRunning()
+            }
             ACTION_RESUME -> {
                 stopRequested.set(false)
                 removedGids.removeAll(MangaTranslateQueueManager.getQueuedGids(applicationContext).toSet())
                 MangaTranslateQueueManager.restorePendingStates(applicationContext)
-                if (MangaTranslateQueueManager.getQueuedGids(applicationContext).isEmpty()) {
+                if (MangaTranslateQueueManager.getQueuedGids(applicationContext).isEmpty() &&
+                    MangaTranslateQueueManager.getPcActiveGids(applicationContext).isEmpty()
+                ) {
                     stopForegroundAndSelf()
                 } else {
                     ensureWorkerRunning()
@@ -160,6 +180,29 @@ class MangaTranslateService : Service() {
         notifyManager = null
         progressBuilder = null
         super.onDestroy()
+    }
+
+    private fun cancelRemotePcJobsAsync(gids: Collection<Long>, deleteAfterCancel: Boolean) {
+        if (gids.isEmpty()) return
+        val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
+        if (serverUrl.isEmpty()) return
+        val dm = EhApplication.getDownloadManager(applicationContext)
+        val jobIds = gids.mapNotNull { gid ->
+            val info = dm.getDownloadInfo(gid)
+            val key = info?.let { MangaTranslateQueueManager.resolveGalleryKey(it) }
+                ?: MangaTranslateQueueManager.getCachedGalleryKey(gid)
+                ?: if (gid > 0L) MangaTranslationStore.buildGalleryKey(gid, null, null) else null
+            key
+        }.distinct()
+        if (jobIds.isEmpty()) return
+        IoThreadPoolExecutor.instance.execute {
+            for (jobId in jobIds) {
+                MangaTranslateClient.cancelPcJob(serverUrl, jobId)
+                if (deleteAfterCancel) {
+                    MangaTranslateClient.deletePcJob(serverUrl, jobId)
+                }
+            }
+        }
     }
 
     private fun readGidsExtra(intent: Intent?): List<Long> {
@@ -360,61 +403,21 @@ class MangaTranslateService : Service() {
         var abortedByConnectionError: String? = null
 
         try {
-            while (!stopRequested.get()) {
-                val gid = MangaTranslateQueueManager.peekNextGid(applicationContext) ?: break
-                val info = dm.getDownloadInfo(gid)
-                if (info == null) {
-                    MangaTranslateQueueManager.popCompletedGid(applicationContext, gid)
-                    continue
-                }
-
-                val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
-                if (serverUrl.isEmpty()) {
-                    abortedByConnectionError = getString(R.string.translate_service_no_server)
-                    break
-                }
-
-                val galleryKey = MangaTranslateQueueManager.resolveGalleryKey(info)
-                val title = EhUtils.getSuitableTitle(info) ?: "GID $gid"
-                val sourceLang = Settings.getTranslateSourceLang()
-
-                val isArchive = !info.archiveUri.isNullOrBlank() &&
-                    info.archiveUri.startsWith("content://", ignoreCase = true)
-
-                currentProcessingGid = gid
-                try {
-                    val result = if (isArchive) {
-                        processArchiveBook(
-                            info = info,
-                            galleryKey = galleryKey,
-                            title = title,
-                            serverUrl = serverUrl,
-                            sourceLang = sourceLang,
-                            store = store
-                        )
-                    } else {
-                        processDirectoryBook(
-                            info = info,
-                            galleryKey = galleryKey,
-                            title = title,
-                            serverUrl = serverUrl,
-                            sourceLang = sourceLang,
-                            store = store
-                        )
-                    }
-                    newlyTranslatedPages += result.newPages
-                    if (result.connectionError != null) {
-                        abortedByConnectionError = result.connectionError
-                        break
-                    }
-                    if (!stopRequested.get() && !removedGids.contains(gid)) {
-                        if (result.completed) {
-                            completedBooks++
-                        }
-                        MangaTranslateQueueManager.popCompletedGid(applicationContext, gid)
-                    }
-                } finally {
-                    currentProcessingGid = -1L
+            val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
+            if (serverUrl.isEmpty()) {
+                abortedByConnectionError = getString(R.string.translate_service_no_server)
+            } else {
+                val health = MangaTranslateClient.checkHealth(serverUrl)
+                if (health.reachable && health.queueSupported) {
+                    val outcome = runPcQueueWorkflow(serverUrl, store, dm)
+                    completedBooks = outcome.completedBooks
+                    newlyTranslatedPages = outcome.newPages
+                    abortedByConnectionError = outcome.connectionError
+                } else {
+                    val outcome = runLegacyRouteALoop(store, dm)
+                    completedBooks = outcome.completedBooks
+                    newlyTranslatedPages = outcome.newPages
+                    abortedByConnectionError = outcome.connectionError
                 }
             }
         } catch (e: Throwable) {
@@ -429,7 +432,7 @@ class MangaTranslateService : Service() {
 
             when {
                 stopRequested.get() -> {
-                    // User requested stop; clear queue when triggered by notification/button Stop All
+                    // User requested stop
                 }
                 abortedByConnectionError != null -> {
                     showFinishedNotification(
@@ -448,11 +451,543 @@ class MangaTranslateService : Service() {
         }
     }
 
+    private data class WorkflowOutcome(
+        val completedBooks: Int,
+        val newPages: Int,
+        val connectionError: String? = null
+    )
+
     private data class BookResult(
         val newPages: Int,
         val completed: Boolean,
         val connectionError: String? = null
     )
+
+    /**
+     * 路线 B：高速把所有待译原图推送至电脑任务队列 → 轮询增量拉回，手机随时可锁屏/断开。
+     */
+    private fun runPcQueueWorkflow(
+        serverUrl: String,
+        store: MangaTranslationStore,
+        dm: DownloadManager
+    ): WorkflowOutcome {
+        var completedBooks = 0
+        var pulledPagesTotal = 0
+        val sourceLang = Settings.getTranslateSourceLang()
+
+        while (!stopRequested.get()) {
+            // Phase 1: Upload all pending local books to the PC queue as fast as possible.
+            while (!stopRequested.get()) {
+                val gid = MangaTranslateQueueManager.peekNextGid(applicationContext) ?: break
+                val info = dm.getDownloadInfo(gid)
+                if (info == null) {
+                    MangaTranslateQueueManager.popCompletedGid(applicationContext, gid)
+                    continue
+                }
+                val galleryKey = MangaTranslateQueueManager.resolveGalleryKey(info)
+                val title = EhUtils.getSuitableTitle(info) ?: "GID $gid"
+                currentProcessingGid = gid
+                try {
+                    val uploadResult = uploadBookToPcQueue(info, galleryKey, title, serverUrl, sourceLang, store)
+                    if (uploadResult.connectionError != null) {
+                        return WorkflowOutcome(completedBooks, pulledPagesTotal, uploadResult.connectionError)
+                    }
+                    if (!stopRequested.get() && !removedGids.contains(gid)) {
+                        MangaTranslateQueueManager.popCompletedGid(applicationContext, gid)
+                        if (uploadResult.alreadyAllDone) {
+                            completedBooks++
+                            MangaTranslateQueueManager.onGalleryFinished(
+                                gid,
+                                galleryKey,
+                                store.countTranslatedPages(galleryKey),
+                                uploadResult.totalPages,
+                                MangaTranslateQueueManager.TaskState.DONE
+                            )
+                        } else if (uploadResult.committed) {
+                            MangaTranslateQueueManager.addPcActiveGid(applicationContext, gid)
+                            MangaTranslateQueueManager.onGalleryProgress(
+                                gid,
+                                galleryKey,
+                                store.countTranslatedPages(galleryKey),
+                                uploadResult.totalPages,
+                                -1,
+                                MangaTranslateQueueManager.TaskState.PC_PROCESSING
+                            )
+                        }
+                    }
+                } finally {
+                    currentProcessingGid = -1L
+                }
+            }
+
+            if (stopRequested.get()) {
+                return WorkflowOutcome(completedBooks, pulledPagesTotal)
+            }
+
+            // Phase 2: Poll PC queue and incrementally pull finished translated pages.
+            val jobs = try {
+                MangaTranslateClient.listPcJobs(serverUrl)
+            } catch (e: Exception) {
+                return WorkflowOutcome(completedBooks, pulledPagesTotal, e.message ?: e.javaClass.simpleName)
+            }
+
+            var hasActivePcJobs = false
+            var maxDoneDisplay = 0
+            var maxTotalDisplay = 0
+            val activeJobsCount = jobs.count { it.status in listOf("uploading", "queued", "running") }
+
+            for (job in jobs) {
+                if (stopRequested.get()) break
+                val gid = MangaTranslateQueueManager.resolveGidForPcJob(job)
+                if (gid <= 0L || removedGids.contains(gid)) continue
+                val info = dm.getDownloadInfo(gid)
+                val galleryKey = info?.let { MangaTranslateQueueManager.resolveGalleryKey(it) }
+                    ?: job.galleryKey.ifBlank { MangaTranslationStore.buildGalleryKey(gid, null, null) }
+                val title = job.title.ifBlank { info?.let { EhUtils.getSuitableTitle(it) } ?: "GID $gid" }
+                val totalPages = maxOf(job.totalPages, job.uploadedPages.size, job.donePages.size)
+                val localCountBefore = store.countTranslatedPages(galleryKey)
+
+                val doneSorted = job.donePages.sorted()
+                var newlyPulledForBook = 0
+                for (page in doneSorted) {
+                    if (stopRequested.get() || removedGids.contains(gid)) break
+                    val serverIsPartial = page in job.partialPages
+                    val alreadyComplete = store.hasCompleteTranslatedPage(galleryKey, page)
+                    val alreadyPartial = store.hasTranslatedPage(galleryKey, page) && store.isPartialPage(galleryKey, page)
+                    if (alreadyComplete || (alreadyPartial && serverIsPartial)) {
+                        continue
+                    }
+                    try {
+                        updateProgressNotification(
+                            title = title,
+                            text = getString(R.string.translate_service_pulling_text, localCountBefore + newlyPulledForBook + 1, maxOf(1, totalPages)),
+                            progress = localCountBefore + newlyPulledForBook,
+                            max = maxOf(1, totalPages),
+                            indeterminate = false
+                        )
+                        val pulled = MangaTranslateClient.downloadPcJobPage(serverUrl, job.jobId, page) { call ->
+                            activeCall = call
+                        } ?: continue
+                        if (!stopRequested.get() && !removedGids.contains(gid)) {
+                            store.saveTranslatedPage(
+                                galleryKey,
+                                page,
+                                pulled.imageBytes,
+                                isPartial = pulled.isPartial
+                            )
+                            newlyPulledForBook++
+                            pulledPagesTotal++
+                            val updatedLocal = store.countTranslatedPages(galleryKey)
+                            MangaTranslateQueueManager.onGalleryProgress(
+                                gid,
+                                galleryKey,
+                                updatedLocal,
+                                totalPages,
+                                page,
+                                MangaTranslateQueueManager.TaskState.PULLING_FROM_PC
+                            )
+                        }
+                    } catch (e: Throwable) {
+                        ExceptionUtils.throwIfFatal(e)
+                        if (!stopRequested.get() && !removedGids.contains(gid)) {
+                            Log.w(TAG, "Pull page failed for ${job.jobId}/$page: ${e.message}")
+                        }
+                    } finally {
+                        activeCall = null
+                    }
+                }
+
+                val localCountNow = store.countTranslatedPages(galleryKey)
+                val allDonePulled = job.donePages.all { p ->
+                    store.hasCompleteTranslatedPage(galleryKey, p) ||
+                        (p in job.partialPages && store.hasTranslatedPage(galleryKey, p))
+                }
+
+                when (job.status) {
+                    "queued", "running", "uploading" -> {
+                        hasActivePcJobs = true
+                        maxDoneDisplay = maxOf(maxDoneDisplay, job.donePages.size, localCountNow)
+                        maxTotalDisplay = maxOf(maxTotalDisplay, totalPages)
+                        MangaTranslateQueueManager.addPcActiveGid(applicationContext, gid)
+                        MangaTranslateQueueManager.onGalleryProgress(
+                            gid,
+                            galleryKey,
+                            maxOf(localCountNow, job.donePages.size),
+                            totalPages,
+                            -1,
+                            MangaTranslateQueueManager.TaskState.PC_PROCESSING
+                        )
+                    }
+                    "completed" -> {
+                        if (allDonePulled) {
+                            MangaTranslateClient.deletePcJob(serverUrl, job.jobId)
+                            MangaTranslateQueueManager.removePcActiveGid(applicationContext, gid)
+                            completedBooks++
+                            MangaTranslateQueueManager.onGalleryFinished(
+                                gid,
+                                galleryKey,
+                                localCountNow,
+                                totalPages,
+                                MangaTranslateQueueManager.TaskState.DONE
+                            )
+                        } else {
+                            hasActivePcJobs = true
+                        }
+                    }
+                    "failed" -> {
+                        if (allDonePulled) {
+                            MangaTranslateClient.deletePcJob(serverUrl, job.jobId)
+                            MangaTranslateQueueManager.removePcActiveGid(applicationContext, gid)
+                        }
+                        MangaTranslateQueueManager.onGalleryFinished(
+                            gid,
+                            galleryKey,
+                            localCountNow,
+                            totalPages,
+                            MangaTranslateQueueManager.TaskState.FAILED,
+                            job.lastError
+                        )
+                    }
+                    "cancelled" -> {
+                        MangaTranslateClient.deletePcJob(serverUrl, job.jobId)
+                        MangaTranslateQueueManager.removePcActiveGid(applicationContext, gid)
+                        MangaTranslateQueueManager.onGalleryFinished(
+                            gid,
+                            galleryKey,
+                            localCountNow,
+                            totalPages,
+                            MangaTranslateQueueManager.TaskState.IDLE
+                        )
+                    }
+                }
+            }
+
+            if (MangaTranslateQueueManager.peekNextGid(applicationContext) != null) {
+                continue
+            }
+            if (!hasActivePcJobs) {
+                break
+            }
+
+            updateProgressNotification(
+                title = getString(R.string.translate_service_pc_offloaded_title),
+                text = getString(
+                    R.string.translate_service_pc_offloaded_text,
+                    maxDoneDisplay,
+                    maxOf(1, maxTotalDisplay),
+                    maxOf(1, activeJobsCount)
+                ),
+                progress = maxDoneDisplay,
+                max = maxOf(1, maxTotalDisplay),
+                indeterminate = maxTotalDisplay <= 0,
+                force = true
+            )
+
+            // Wait 3 seconds between polls, checking stopRequested/new uploads promptly.
+            for (step in 0 until 10) {
+                if (stopRequested.get() || MangaTranslateQueueManager.peekNextGid(applicationContext) != null) {
+                    break
+                }
+                try {
+                    Thread.sleep(300L)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return WorkflowOutcome(completedBooks, pulledPagesTotal)
+                }
+            }
+        }
+
+        return WorkflowOutcome(completedBooks, pulledPagesTotal)
+    }
+
+    private data class UploadResult(
+        val committed: Boolean,
+        val alreadyAllDone: Boolean,
+        val totalPages: Int,
+        val connectionError: String? = null
+    )
+
+    private fun uploadBookToPcQueue(
+        info: DownloadInfo,
+        galleryKey: String,
+        title: String,
+        serverUrl: String,
+        sourceLang: String,
+        store: MangaTranslationStore
+    ): UploadResult {
+        val isArchive = !info.archiveUri.isNullOrBlank() &&
+            info.archiveUri.startsWith("content://", ignoreCase = true)
+        return if (isArchive) {
+            uploadArchiveToPcQueue(info, galleryKey, title, serverUrl, sourceLang, store)
+        } else {
+            uploadDirectoryToPcQueue(info, galleryKey, title, serverUrl, sourceLang, store)
+        }
+    }
+
+    private fun uploadDirectoryToPcQueue(
+        info: DownloadInfo,
+        galleryKey: String,
+        title: String,
+        serverUrl: String,
+        sourceLang: String,
+        store: MangaTranslationStore
+    ): UploadResult {
+        val dir = SpiderDen.getExistingGalleryDownloadDir(info)
+        if (dir == null) {
+            MangaTranslateQueueManager.onGalleryFinished(
+                info.gid, galleryKey, store.countTranslatedPages(galleryKey),
+                maxOf(info.total, info.pages), MangaTranslateQueueManager.TaskState.FAILED,
+                getString(R.string.translate_service_missing_dir)
+            )
+            return UploadResult(committed = false, alreadyAllDone = false, totalPages = 0)
+        }
+        val headerPages = SpiderInfo.readHeader(dir.findFile(SpiderQueen.SPIDER_INFO_FILENAME))?.pages ?: 0
+        var totalPages = maxOf(headerPages, info.total, info.pages)
+        if (totalPages <= 0) {
+            totalPages = countImageFilesInDir(dir)
+        }
+        if (totalPages <= 0) {
+            MangaTranslateQueueManager.onGalleryFinished(
+                info.gid, galleryKey, store.countTranslatedPages(galleryKey), 0,
+                MangaTranslateQueueManager.TaskState.FAILED,
+                getString(R.string.translate_service_missing_dir)
+            )
+            return UploadResult(committed = false, alreadyAllDone = false, totalPages = 0)
+        }
+
+        val pendingPages = (0 until totalPages).filter { page ->
+            !store.hasCompleteTranslatedPage(galleryKey, page) && SpiderDen.findImageFile(dir, page) != null
+        }
+        if (pendingPages.isEmpty()) {
+            return UploadResult(committed = false, alreadyAllDone = true, totalPages = totalPages)
+        }
+
+        val job = try {
+            MangaTranslateClient.createOrResumePcJob(serverUrl, galleryKey, info.gid, title, totalPages, sourceLang)
+        } catch (e: Exception) {
+            return UploadResult(false, false, totalPages, e.message ?: e.javaClass.simpleName)
+        }
+
+        MangaTranslateQueueManager.setActiveMeta(info.gid, title)
+        var uploadedCount = 0
+        for (page in pendingPages) {
+            if (stopRequested.get() || removedGids.contains(info.gid)) {
+                return UploadResult(false, false, totalPages)
+            }
+            if (page in job.uploadedPages || page in job.donePages) {
+                uploadedCount++
+                continue
+            }
+            val srcUniFile = SpiderDen.findImageFile(dir, page) ?: continue
+            val tempFile = File(cacheDir, "tr_up_${System.nanoTime()}_$page.bin")
+            try {
+                var input: InputStream? = null
+                var output: OutputStream? = null
+                try {
+                    input = srcUniFile.openInputStream()
+                    output = FileOutputStream(tempFile)
+                    IOUtils.copy(input, output)
+                } finally {
+                    IOUtils.closeQuietly(input)
+                    IOUtils.closeQuietly(output)
+                }
+                if (tempFile.isFile && tempFile.length() > 0L) {
+                    MangaTranslateClient.uploadPcJobPage(serverUrl, job.jobId, page, tempFile) { call ->
+                        activeCall = call
+                        if (stopRequested.get() || removedGids.contains(info.gid)) {
+                            call.cancel()
+                        }
+                    }
+                    uploadedCount++
+                }
+            } catch (e: Exception) {
+                if (stopRequested.get() || removedGids.contains(info.gid)) {
+                    return UploadResult(false, false, totalPages)
+                }
+                return UploadResult(false, false, totalPages, e.message ?: e.javaClass.simpleName)
+            } finally {
+                activeCall = null
+                tempFile.delete()
+            }
+
+            val remainingBooks = MangaTranslateQueueManager.getQueuedGids(applicationContext).size
+            updateProgressNotification(
+                title = title,
+                text = getString(R.string.translate_service_uploading_text, uploadedCount, pendingPages.size, remainingBooks),
+                progress = uploadedCount,
+                max = maxOf(1, pendingPages.size),
+                indeterminate = false
+            )
+            MangaTranslateQueueManager.onGalleryProgress(
+                info.gid, galleryKey, uploadedCount, pendingPages.size, page,
+                MangaTranslateQueueManager.TaskState.UPLOADING_TO_PC
+            )
+        }
+
+        return try {
+            MangaTranslateClient.commitPcJob(serverUrl, job.jobId, totalPages)
+            UploadResult(committed = true, alreadyAllDone = false, totalPages = totalPages)
+        } catch (e: Exception) {
+            UploadResult(false, false, totalPages, e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun uploadArchiveToPcQueue(
+        info: DownloadInfo,
+        galleryKey: String,
+        title: String,
+        serverUrl: String,
+        sourceLang: String,
+        store: MangaTranslationStore
+    ): UploadResult {
+        val archiveUri = Uri.parse(info.archiveUri)
+        val uniFile = UniFile.fromUri(applicationContext, archiveUri) ?: run {
+            MangaTranslateQueueManager.onGalleryFinished(
+                info.gid, galleryKey, store.countTranslatedPages(galleryKey), info.total,
+                MangaTranslateQueueManager.TaskState.FAILED,
+                getString(R.string.archive_not_accessible)
+            )
+            return UploadResult(false, false, 0)
+        }
+        var uraf: UniRandomAccessFile? = null
+        var archive: A7ZipArchive? = null
+        try {
+            uraf = uniFile.createRandomAccessFile("r") ?: return UploadResult(false, false, 0)
+            archive = A7ZipArchive.create(uraf) ?: return UploadResult(false, false, 0)
+            val entries = archive.archiveEntries
+            Collections.sort(entries) { a, b -> NaturalComparator().compare(a.path, b.path) }
+            val totalPages = entries.size
+            if (totalPages <= 0) {
+                return UploadResult(false, true, 0)
+            }
+            val pendingPages = (0 until totalPages).filter { !store.hasCompleteTranslatedPage(galleryKey, it) }
+            if (pendingPages.isEmpty()) {
+                return UploadResult(false, true, totalPages)
+            }
+
+            val job = try {
+                MangaTranslateClient.createOrResumePcJob(serverUrl, galleryKey, info.gid, title, totalPages, sourceLang)
+            } catch (e: Exception) {
+                return UploadResult(false, false, totalPages, e.message ?: e.javaClass.simpleName)
+            }
+
+            MangaTranslateQueueManager.setActiveMeta(info.gid, title)
+            var uploadedCount = 0
+            for (page in pendingPages) {
+                if (stopRequested.get() || removedGids.contains(info.gid)) {
+                    return UploadResult(false, false, totalPages)
+                }
+                if (page in job.uploadedPages || page in job.donePages) {
+                    uploadedCount++
+                    continue
+                }
+                val tempFile = File(cacheDir, "tr_up_${System.nanoTime()}_$page.bin")
+                try {
+                    var os: OutputStream? = null
+                    try {
+                        os = FileOutputStream(tempFile)
+                        entries[page].extract(os)
+                    } finally {
+                        IOUtils.closeQuietly(os)
+                    }
+                    if (tempFile.isFile && tempFile.length() > 0L) {
+                        MangaTranslateClient.uploadPcJobPage(serverUrl, job.jobId, page, tempFile) { call ->
+                            activeCall = call
+                            if (stopRequested.get() || removedGids.contains(info.gid)) {
+                                call.cancel()
+                            }
+                        }
+                        uploadedCount++
+                    }
+                } catch (e: Exception) {
+                    if (stopRequested.get() || removedGids.contains(info.gid)) {
+                        return UploadResult(false, false, totalPages)
+                    }
+                    return UploadResult(false, false, totalPages, e.message ?: e.javaClass.simpleName)
+                } finally {
+                    activeCall = null
+                    tempFile.delete()
+                }
+                val remainingBooks = MangaTranslateQueueManager.getQueuedGids(applicationContext).size
+                updateProgressNotification(
+                    title = title,
+                    text = getString(R.string.translate_service_uploading_text, uploadedCount, pendingPages.size, remainingBooks),
+                    progress = uploadedCount,
+                    max = maxOf(1, pendingPages.size),
+                    indeterminate = false
+                )
+                MangaTranslateQueueManager.onGalleryProgress(
+                    info.gid, galleryKey, uploadedCount, pendingPages.size, page,
+                    MangaTranslateQueueManager.TaskState.UPLOADING_TO_PC
+                )
+            }
+            return try {
+                MangaTranslateClient.commitPcJob(serverUrl, job.jobId, totalPages)
+                UploadResult(committed = true, alreadyAllDone = false, totalPages = totalPages)
+            } catch (e: Exception) {
+                UploadResult(false, false, totalPages, e.message ?: e.javaClass.simpleName)
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to upload archive ${info.gid}", e)
+            return UploadResult(false, false, 0)
+        } finally {
+            try { archive?.close() } catch (_: Exception) {}
+            try { uraf?.close() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * 路线 A 回退：电脑端为旧版服务时逐页同步翻译。
+     */
+    private fun runLegacyRouteALoop(
+        store: MangaTranslationStore,
+        dm: DownloadManager
+    ): WorkflowOutcome {
+        var completedBooks = 0
+        var newlyTranslatedPages = 0
+        while (!stopRequested.get()) {
+            val gid = MangaTranslateQueueManager.peekNextGid(applicationContext) ?: break
+            val info = dm.getDownloadInfo(gid)
+            if (info == null) {
+                MangaTranslateQueueManager.popCompletedGid(applicationContext, gid)
+                continue
+            }
+
+            val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
+            if (serverUrl.isEmpty()) {
+                return WorkflowOutcome(completedBooks, newlyTranslatedPages, getString(R.string.translate_service_no_server))
+            }
+
+            val galleryKey = MangaTranslateQueueManager.resolveGalleryKey(info)
+            val title = EhUtils.getSuitableTitle(info) ?: "GID $gid"
+            val sourceLang = Settings.getTranslateSourceLang()
+
+            val isArchive = !info.archiveUri.isNullOrBlank() &&
+                info.archiveUri.startsWith("content://", ignoreCase = true)
+
+            currentProcessingGid = gid
+            try {
+                val result = if (isArchive) {
+                    processArchiveBook(info, galleryKey, title, serverUrl, sourceLang, store)
+                } else {
+                    processDirectoryBook(info, galleryKey, title, serverUrl, sourceLang, store)
+                }
+                newlyTranslatedPages += result.newPages
+                if (result.connectionError != null) {
+                    return WorkflowOutcome(completedBooks, newlyTranslatedPages, result.connectionError)
+                }
+                if (!stopRequested.get() && !removedGids.contains(gid)) {
+                    if (result.completed) {
+                        completedBooks++
+                    }
+                    MangaTranslateQueueManager.popCompletedGid(applicationContext, gid)
+                }
+            } finally {
+                currentProcessingGid = -1L
+            }
+        }
+        return WorkflowOutcome(completedBooks, newlyTranslatedPages)
+    }
 
     private fun processDirectoryBook(
         info: DownloadInfo,
@@ -466,10 +1001,7 @@ class MangaTranslateService : Service() {
         if (dir == null) {
             val cached = store.countTranslatedPages(galleryKey)
             MangaTranslateQueueManager.onGalleryFinished(
-                info.gid,
-                galleryKey,
-                cached,
-                maxOf(info.total, info.pages),
+                info.gid, galleryKey, cached, maxOf(info.total, info.pages),
                 MangaTranslateQueueManager.TaskState.FAILED,
                 getString(R.string.translate_service_missing_dir)
             )
@@ -484,10 +1016,7 @@ class MangaTranslateService : Service() {
         if (totalPages <= 0) {
             val cached = store.countTranslatedPages(galleryKey)
             MangaTranslateQueueManager.onGalleryFinished(
-                info.gid,
-                galleryKey,
-                cached,
-                0,
+                info.gid, galleryKey, cached, 0,
                 MangaTranslateQueueManager.TaskState.FAILED,
                 getString(R.string.translate_service_missing_dir)
             )
@@ -507,23 +1036,12 @@ class MangaTranslateService : Service() {
             if (!waitWhileReaderBusy(info.gid, galleryKey, title, translatedCount, totalPages, page)) {
                 return BookResult(newPages, completed = false)
             }
-
-            if (store.hasCompleteTranslatedPage(galleryKey, page)) {
-                continue
-            }
+            if (store.hasCompleteTranslatedPage(galleryKey, page)) continue
             val partialKey = "$galleryKey:$page"
             val isPartial = store.isPartialPage(galleryKey, page)
-            if (isPartial && !retriedPartialKeys.add(partialKey)) {
-                // Retry partially-translated pages at most once per service session to avoid loops.
-                continue
-            }
+            if (isPartial && !retriedPartialKeys.add(partialKey)) continue
 
-            val srcUniFile = SpiderDen.findImageFile(dir, page)
-            if (srcUniFile == null) {
-                // Page not downloaded yet (e.g. gallery still downloading): skip without error.
-                continue
-            }
-
+            val srcUniFile = SpiderDen.findImageFile(dir, page) ?: continue
             val remainingBooks = MangaTranslateQueueManager.getQueuedGids(applicationContext).size
             updateProgressNotification(
                 title = title,
@@ -533,11 +1051,7 @@ class MangaTranslateService : Service() {
                 indeterminate = false
             )
             MangaTranslateQueueManager.onGalleryProgress(
-                info.gid,
-                galleryKey,
-                translatedCount,
-                totalPages,
-                page,
+                info.gid, galleryKey, translatedCount, totalPages, page,
                 MangaTranslateQueueManager.TaskState.TRANSLATING
             )
 
@@ -546,12 +1060,8 @@ class MangaTranslateService : Service() {
                 consecutiveConnErrors++
                 if (consecutiveConnErrors >= 3) {
                     MangaTranslateQueueManager.onGalleryFinished(
-                        info.gid,
-                        galleryKey,
-                        translatedCount,
-                        totalPages,
-                        MangaTranslateQueueManager.TaskState.FAILED,
-                        outcome.connectionError
+                        info.gid, galleryKey, translatedCount, totalPages,
+                        MangaTranslateQueueManager.TaskState.FAILED, outcome.connectionError
                     )
                     return BookResult(newPages, completed = false, connectionError = outcome.connectionError)
                 }
@@ -561,11 +1071,7 @@ class MangaTranslateService : Service() {
                     newPages++
                     translatedCount = store.countTranslatedPages(galleryKey)
                     MangaTranslateQueueManager.onGalleryProgress(
-                        info.gid,
-                        galleryKey,
-                        translatedCount,
-                        totalPages,
-                        page,
+                        info.gid, galleryKey, translatedCount, totalPages, page,
                         MangaTranslateQueueManager.TaskState.TRANSLATING
                     )
                 }
@@ -573,11 +1079,7 @@ class MangaTranslateService : Service() {
         }
 
         val finalCount = store.countTranslatedPages(galleryKey)
-        val finalState = if (finalCount >= totalPages) {
-            MangaTranslateQueueManager.TaskState.DONE
-        } else {
-            MangaTranslateQueueManager.TaskState.IDLE
-        }
+        val finalState = if (finalCount >= totalPages) MangaTranslateQueueManager.TaskState.DONE else MangaTranslateQueueManager.TaskState.IDLE
         MangaTranslateQueueManager.onGalleryFinished(info.gid, galleryKey, finalCount, totalPages, finalState)
         return BookResult(newPages, completed = true)
     }
@@ -593,10 +1095,7 @@ class MangaTranslateService : Service() {
         val archiveUri = Uri.parse(info.archiveUri)
         val uniFile = UniFile.fromUri(applicationContext, archiveUri) ?: run {
             MangaTranslateQueueManager.onGalleryFinished(
-                info.gid,
-                galleryKey,
-                store.countTranslatedPages(galleryKey),
-                info.total,
+                info.gid, galleryKey, store.countTranslatedPages(galleryKey), info.total,
                 MangaTranslateQueueManager.TaskState.FAILED,
                 getString(R.string.archive_not_accessible)
             )
@@ -606,17 +1105,12 @@ class MangaTranslateService : Service() {
         var uraf: UniRandomAccessFile? = null
         var archive: A7ZipArchive? = null
         try {
-            uraf = uniFile.createRandomAccessFile("r")
-            if (uraf == null) {
-                return BookResult(0, completed = false)
-            }
+            uraf = uniFile.createRandomAccessFile("r") ?: return BookResult(0, completed = false)
             archive = A7ZipArchive.create(uraf) ?: return BookResult(0, completed = false)
             val entries = archive.archiveEntries
             Collections.sort(entries) { a, b -> NaturalComparator().compare(a.path, b.path) }
             val totalPages = entries.size
-            if (totalPages <= 0) {
-                return BookResult(0, completed = true)
-            }
+            if (totalPages <= 0) return BookResult(0, completed = true)
 
             var translatedCount = store.countTranslatedPages(galleryKey)
             MangaTranslateQueueManager.onGalleryStarted(info.gid, galleryKey, title, translatedCount, totalPages)
@@ -631,14 +1125,10 @@ class MangaTranslateService : Service() {
                 if (!waitWhileReaderBusy(info.gid, galleryKey, title, translatedCount, totalPages, page)) {
                     return BookResult(newPages, completed = false)
                 }
-                if (store.hasCompleteTranslatedPage(galleryKey, page)) {
-                    continue
-                }
+                if (store.hasCompleteTranslatedPage(galleryKey, page)) continue
                 val partialKey = "$galleryKey:$page"
                 val isPartial = store.isPartialPage(galleryKey, page)
-                if (isPartial && !retriedPartialKeys.add(partialKey)) {
-                    continue
-                }
+                if (isPartial && !retriedPartialKeys.add(partialKey)) continue
 
                 val remainingBooks = MangaTranslateQueueManager.getQueuedGids(applicationContext).size
                 updateProgressNotification(
@@ -649,11 +1139,7 @@ class MangaTranslateService : Service() {
                     indeterminate = false
                 )
                 MangaTranslateQueueManager.onGalleryProgress(
-                    info.gid,
-                    galleryKey,
-                    translatedCount,
-                    totalPages,
-                    page,
+                    info.gid, galleryKey, translatedCount, totalPages, page,
                     MangaTranslateQueueManager.TaskState.TRANSLATING
                 )
 
@@ -670,23 +1156,13 @@ class MangaTranslateService : Service() {
                     }
                     if (!stopRequested.get() && !removedGids.contains(info.gid) && tempFile.isFile && tempFile.length() > 0L) {
                         val resp = MangaTranslateClient.translateImage(
-                            serverUrl,
-                            tempFile,
-                            sourceLang,
-                            galleryKey = galleryKey
+                            serverUrl, tempFile, sourceLang, galleryKey = galleryKey
                         ) { call ->
                             activeCall = call
-                            if (stopRequested.get() || removedGids.contains(info.gid)) {
-                                call.cancel()
-                            }
+                            if (stopRequested.get() || removedGids.contains(info.gid)) call.cancel()
                         }
                         if (!stopRequested.get() && !removedGids.contains(info.gid)) {
-                            store.saveTranslatedPage(
-                                galleryKey,
-                                page,
-                                resp.imageBytes,
-                                isPartial = resp.untranslatedBlocks > 0
-                            )
+                            store.saveTranslatedPage(galleryKey, page, resp.imageBytes, isPartial = resp.untranslatedBlocks > 0)
                             saved = true
                         }
                     }
@@ -704,12 +1180,8 @@ class MangaTranslateService : Service() {
                     consecutiveConnErrors++
                     if (consecutiveConnErrors >= 3) {
                         MangaTranslateQueueManager.onGalleryFinished(
-                            info.gid,
-                            galleryKey,
-                            translatedCount,
-                            totalPages,
-                            MangaTranslateQueueManager.TaskState.FAILED,
-                            connErr
+                            info.gid, galleryKey, translatedCount, totalPages,
+                            MangaTranslateQueueManager.TaskState.FAILED, connErr
                         )
                         return BookResult(newPages, completed = false, connectionError = connErr)
                     }
@@ -719,11 +1191,7 @@ class MangaTranslateService : Service() {
                         newPages++
                         translatedCount = store.countTranslatedPages(galleryKey)
                         MangaTranslateQueueManager.onGalleryProgress(
-                            info.gid,
-                            galleryKey,
-                            translatedCount,
-                            totalPages,
-                            page,
+                            info.gid, galleryKey, translatedCount, totalPages, page,
                             MangaTranslateQueueManager.TaskState.TRANSLATING
                         )
                     }
@@ -732,10 +1200,7 @@ class MangaTranslateService : Service() {
 
             val finalCount = store.countTranslatedPages(galleryKey)
             MangaTranslateQueueManager.onGalleryFinished(
-                info.gid,
-                galleryKey,
-                finalCount,
-                totalPages,
+                info.gid, galleryKey, finalCount, totalPages,
                 if (finalCount >= totalPages) MangaTranslateQueueManager.TaskState.DONE else MangaTranslateQueueManager.TaskState.IDLE
             )
             return BookResult(newPages, completed = true)
@@ -743,14 +1208,8 @@ class MangaTranslateService : Service() {
             Log.e(TAG, "Failed to translate archive ${info.gid}", e)
             return BookResult(0, completed = false)
         } finally {
-            try {
-                archive?.close()
-            } catch (_: Exception) {
-            }
-            try {
-                uraf?.close()
-            } catch (_: Exception) {
-            }
+            try { archive?.close() } catch (_: Exception) {}
+            try { uraf?.close() } catch (_: Exception) {}
         }
     }
 
@@ -767,11 +1226,7 @@ class MangaTranslateService : Service() {
             if (!notifiedYield) {
                 notifiedYield = true
                 MangaTranslateQueueManager.onGalleryProgress(
-                    gid,
-                    galleryKey,
-                    translatedCount,
-                    totalPages,
-                    page,
+                    gid, galleryKey, translatedCount, totalPages, page,
                     MangaTranslateQueueManager.TaskState.PAUSED_FOR_READER
                 )
                 updateProgressNotification(
@@ -804,9 +1259,7 @@ class MangaTranslateService : Service() {
         sourceLang: String,
         store: MangaTranslationStore
     ): PageOutcome {
-        if (stopRequested.get() || removedGids.contains(gid)) {
-            return PageOutcome(false)
-        }
+        if (stopRequested.get() || removedGids.contains(gid)) return PageOutcome(false)
         val tempFile = File(cacheDir, "tr_svc_${System.nanoTime()}_$page.jpg")
         try {
             var input: InputStream? = null
@@ -823,31 +1276,17 @@ class MangaTranslateService : Service() {
                 return PageOutcome(false)
             }
             val resp = MangaTranslateClient.translateImage(
-                serverUrl,
-                tempFile,
-                sourceLang,
-                galleryKey = galleryKey
+                serverUrl, tempFile, sourceLang, galleryKey = galleryKey
             ) { call ->
                 activeCall = call
-                if (stopRequested.get() || removedGids.contains(gid)) {
-                    call.cancel()
-                }
+                if (stopRequested.get() || removedGids.contains(gid)) call.cancel()
             }
-            if (stopRequested.get() || removedGids.contains(gid)) {
-                return PageOutcome(false)
-            }
-            store.saveTranslatedPage(
-                galleryKey,
-                page,
-                resp.imageBytes,
-                isPartial = resp.untranslatedBlocks > 0
-            )
+            if (stopRequested.get() || removedGids.contains(gid)) return PageOutcome(false)
+            store.saveTranslatedPage(galleryKey, page, resp.imageBytes, isPartial = resp.untranslatedBlocks > 0)
             return PageOutcome(true)
         } catch (e: Throwable) {
             ExceptionUtils.throwIfFatal(e)
-            if (stopRequested.get() || removedGids.contains(gid)) {
-                return PageOutcome(false)
-            }
+            if (stopRequested.get() || removedGids.contains(gid)) return PageOutcome(false)
             return PageOutcome(false, connectionError = e.message ?: e.javaClass.simpleName)
         } finally {
             activeCall = null
@@ -876,6 +1315,7 @@ class MangaTranslateService : Service() {
 
         const val ACTION_ENQUEUE_RANGE = "com.hippo.ehviewer.translate.ENQUEUE_RANGE"
         const val ACTION_RESUME = "com.hippo.ehviewer.translate.RESUME"
+        const val ACTION_SYNC_PC = "com.hippo.ehviewer.translate.SYNC_PC"
         const val ACTION_STOP_ALL = "com.hippo.ehviewer.translate.STOP_ALL"
         const val ACTION_REMOVE_GIDS = "com.hippo.ehviewer.translate.REMOVE_GIDS"
 
@@ -910,13 +1350,41 @@ class MangaTranslateService : Service() {
         }
 
         @JvmStatic
+        fun syncPcResults(context: Context) {
+            val intent = Intent(context, MangaTranslateService::class.java).apply {
+                action = ACTION_SYNC_PC
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        @JvmStatic
         fun stopAll(context: Context) {
-            MangaTranslateQueueManager.clearQueue(context)
             val intent = Intent(context, MangaTranslateService::class.java).apply {
                 action = ACTION_STOP_ALL
             }
             if (MangaTranslateQueueManager.isRunning()) {
                 ContextCompat.startForegroundService(context, intent)
+            } else {
+                // Still clear local state and notify PC if offline/killed
+                val gidsToCancel = LinkedHashSet<Long>()
+                gidsToCancel.addAll(MangaTranslateQueueManager.getQueuedGids(context))
+                gidsToCancel.addAll(MangaTranslateQueueManager.getPcActiveGids(context))
+                MangaTranslateQueueManager.clearQueue(context)
+                MangaTranslateQueueManager.clearPcActiveGids(context)
+                val serverUrl = MangaTranslateClient.normalizeServerUrl(Settings.getTranslateServerUrl())
+                if (serverUrl.isNotEmpty() && gidsToCancel.isNotEmpty()) {
+                    val dm = EhApplication.getDownloadManager(context.applicationContext)
+                    val jobIds = gidsToCancel.mapNotNull { gid ->
+                        dm.getDownloadInfo(gid)?.let { MangaTranslateQueueManager.resolveGalleryKey(it) }
+                            ?: if (gid > 0L) MangaTranslationStore.buildGalleryKey(gid, null, null) else null
+                    }.distinct()
+                    IoThreadPoolExecutor.instance.execute {
+                        for (jobId in jobIds) {
+                            MangaTranslateClient.cancelPcJob(serverUrl, jobId)
+                            MangaTranslateClient.deletePcJob(serverUrl, jobId)
+                        }
+                    }
+                }
             }
         }
 
